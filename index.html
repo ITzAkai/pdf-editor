@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>تصحيح PDF</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMTAiIHk9IjQiIHdpZHRoPSI0NCIgaGVpZ2h0PSI1NiIgcng9IjYiIGZpbGw9IiNmZmZkZjgiIHN0cm9rZT0iIzFkMWIxOCIgc3Ryb2tlLXdpZHRoPSIzIi8+PHJlY3QgeD0iMTgiIHk9IjE2IiB3aWR0aD0iMjgiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiMxZDFiMTgiLz48cmVjdCB4PSIxOCIgeT0iMjYiIHdpZHRoPSIyOCIgaGVpZ2h0PSI0IiByeD0iMiIgZmlsbD0iIzFkMWIxOCIvPjxyZWN0IHg9IjE4IiB5PSIzNiIgd2lkdGg9IjE4IiBoZWlnaHQ9IjQiIHJ4PSIyIiBmaWxsPSIjMWQxYjE4Ii8+PHBhdGggZD0iTTE1IDM5IEw0OSAzNyIgc3Ryb2tlPSIjYjMyNjFlIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxyZWN0IHg9IjE4IiB5PSI0NiIgd2lkdGg9IjI4IiBoZWlnaHQ9IjQiIHJ4PSIyIiBmaWxsPSIjMWQxYjE4Ii8+PC9zdmc+">
+<style>
+  :root {
+    --paper: #f4f1ea;
+    --sheet: #fffdf8;
+    --ink: #1d1b18;
+    --muted: #6b655c;
+    --rule: #ddd6c8;
+    --accent: #b3261e;
+    --accent-soft: #f6e3e1;
+    --mark: rgba(179, 38, 30, .14);
+    --ok: #2f6b3a;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 15px/1.6 "Segoe UI", Tahoma, sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+    display: grid;
+    grid-template-rows: auto 1fr;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--sheet);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .file { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .spacer { flex: 1; }
+  button, .btn {
+    font: inherit; font-size: 14px;
+    border: 1px solid var(--rule); background: var(--sheet); color: var(--ink);
+    padding: 6px 16px; border-radius: var(--radius); cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+  }
+  button:hover:not(:disabled), .btn:hover { border-color: var(--ink); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+  button.danger { color: var(--accent); border-color: #e3c2bf; }
+  button.danger:hover:not(:disabled) { border-color: var(--accent); }
+
+  main { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+  aside {
+    border-left: 1px solid var(--rule); background: var(--sheet);
+    padding: 20px; overflow: auto; display: flex; flex-direction: column; gap: 20px;
+  }
+  aside h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .word { font-size: 28px; font-weight: 600; line-height: 1.3; word-break: break-word; }
+  .hint { color: var(--muted); margin: 0; }
+  textarea {
+    width: 100%; font: inherit; font-size: 18px; padding: 8px 12px; resize: vertical;
+    border: 1px solid var(--rule); border-radius: var(--radius); background: #fff;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .opt { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 4px 0; cursor: pointer; }
+  .opt input { margin-top: 5px; }
+  .opt small { display: block; color: var(--muted); }
+  .msg { white-space: pre-line; padding: 8px 12px; border-radius: var(--radius); font-size: 14px; margin: 0; }
+  .msg.err { background: var(--accent-soft); color: #7d1a14; }
+  .msg.ok { background: #e4efe3; color: var(--ok); }
+  .msg:empty { display: none; }
+  ol.log { margin: 0; padding-inline-start: 20px; font-size: 14px; display: grid; gap: 4px; }
+  ol.log del { color: var(--accent); text-decoration-thickness: 1.5px; }
+  ol.log ins { text-decoration: none; font-weight: 600; }
+  ol.log .arrow { color: var(--muted); margin: 0 4px; }
+  ol.log:empty::before { content: "ما فيه تعديلات بعد"; color: var(--muted); margin-inline-start: -20px; }
+  hr { border: 0; border-top: 1px solid var(--rule); margin: 0; }
+
+  .viewer { overflow: auto; min-height: 0; display: flex; flex-direction: column; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center;
+    padding: 8px 20px; background: var(--paper); border-bottom: 1px solid var(--rule);
+  }
+  .toolbar .count { min-width: 88px; text-align: center; font-size: 14px; color: var(--muted); }
+  .stage { padding: 24px; display: flex; }
+  .sheet { position: relative; box-shadow: 0 1px 3px rgba(0,0,0,.12); background: #fff; flex: none; margin-inline: auto; }
+  .sheet img { display: block; width: 100%; height: auto; user-select: none; }
+  .boxes { position: absolute; inset: 0; }
+  .boxes button {
+    position: absolute; padding: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer;
+  }
+  .boxes button:hover { background: var(--mark); outline: 1px solid var(--accent); }
+  .boxes button.sel { background: var(--mark); outline: 2px solid var(--accent); }
+  .sheet.orig .boxes { display: none; }
+
+  .drop {
+    margin: auto; width: min(520px, 90%); padding: 48px 32px; text-align: center;
+    border: 2px dashed var(--rule); border-radius: 10px; background: var(--sheet);
+  }
+  .drop.over { border-color: var(--accent); }
+  .drop p { margin: 0 0 16px; color: var(--muted); }
+  .drop strong { display: block; font-size: 20px; font-weight: 600; margin-bottom: 8px; color: var(--ink); }
+  .busy { cursor: progress; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>تصحيح PDF</h1>
+  <span class="file" id="fileName"></span>
+  <span class="spacer"></span>
+  <label class="btn">فتح ملف<input type="file" id="picker" accept="application/pdf,.pdf" hidden></label>
+  <button id="undoBtn" disabled>تراجع</button>
+  <button id="saveBtn" class="primary" disabled>حفظ نسخة</button>
+</header>
+
+<main>
+  <aside>
+    <section id="idle">
+      <h2>الكلمة</h2>
+      <p class="hint">اضغط على أي كلمة في الصفحة عشان تحذفها أو تعدّلها.</p>
+    </section>
+
+    <section id="editor" hidden>
+      <h2>الكلمة المختارة</h2>
+      <div class="word" id="selWord"></div>
+    </section>
+
+    <section id="actions" hidden>
+      <h2>تعديل أو تصحيح</h2>
+      <textarea id="newText" rows="2" aria-label="النص الجديد"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="replaceBtn" class="primary">استبدل</button>
+        <button id="deleteBtn" class="danger">احذف الكلمة</button>
+      </div>
+    </section>
+
+    <section id="spacing" hidden>
+      <h2>المسافة بعد التعديل</h2>
+      <label class="opt"><input type="radio" name="spread" value="1" checked>
+        <span>وزّعها على السطر<small>السطر يبقى بنفس طوله ومحاذاته</small></span></label>
+      <label class="opt"><input type="radio" name="spread" value="0">
+        <span>خلّها مكان الكلمة<small>باقي السطر ما يتحرك</small></span></label>
+    </section>
+
+    <p class="msg" id="msg" role="status"></p>
+
+    <hr>
+    <section>
+      <h2>التعديلات</h2>
+      <ol class="log" id="log"></ol>
+    </section>
+  </aside>
+
+  <div class="viewer" id="viewer">
+    <div class="toolbar" id="toolbar" hidden>
+      <button id="prevBtn" aria-label="الصفحة السابقة">→</button>
+      <span class="count" id="pageCount"></span>
+      <button id="nextBtn" aria-label="الصفحة التالية">←</button>
+      <span class="spacer" style="flex:1"></span>
+      <button id="compareBtn" title="اضغط مع الاستمرار">قارن بالأصل</button>
+      <button id="zoomOut" aria-label="تصغير">−</button>
+      <button id="zoomIn" aria-label="تكبير">+</button>
+    </div>
+    <div class="drop" id="drop">
+      <strong>افتح ملف PDF</strong>
+      <p>اسحب الملف هنا أو اختره من جهازك. الملف الأصلي ما يتغيّر، التعديلات تنحفظ في نسخة جديدة.</p>
+      <label class="btn">اختر ملف<input type="file" id="picker2" accept="application/pdf,.pdf" hidden></label>
+    </div>
+    <div class="stage" id="stage" hidden>
+      <div class="sheet" id="sheet">
+        <img id="pageImg" alt="الصفحة">
+        <div class="boxes" id="boxes"></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const st = { page: 0, pages: 0, words: [], sel: null, zoom: 1, name: "", edits: 0, ratio: 1.4 };
+
+async function api(path, opts = {}) {
+  document.body.classList.add("busy");
+  try {
+    const r = await fetch(path, opts);
+    const json = (r.headers.get("content-type") || "").includes("json");
+    const data = json ? await r.json() : await r.blob();
+    if (!r.ok) throw new Error((json && data.error) || "صار خطأ");
+    return data;
+  } finally { document.body.classList.remove("busy"); }
+}
+
+function say(text, kind = "err") { const m = $("msg"); m.textContent = text || ""; m.className = "msg " + kind; }
+
+async function openFile(file) {
+  if (!file) return;
+  say("");
+  try {
+    await api("/open", { method: "POST", headers: { "X-Name": encodeURIComponent(file.name) }, body: await file.arrayBuffer() });
+    await showFile(file.name);
+  } catch (e) { say(e.message); }
+}
+
+async function showFile(name) {
+  st.name = name; st.page = 0; st.zoom = 1;
+  $("fileName").textContent = name;
+  $("drop").hidden = true; $("stage").hidden = false; $("toolbar").hidden = false;
+  await loadPage();
+}
+
+const native = () => window.pywebview && window.pywebview.api;  // inside the desktop window
+
+async function nativeOpen() {
+  say("");
+  const r = await native().open_file();
+  if (!r) return;
+  if (r.error) return say(r.error);
+  await showFile(r.name);
+}
+
+async function loadPage() {
+  const info = await api(`/words?i=${st.page}`);
+  st.pages = info.pages; st.words = info.words; st.ratio = info.ratio;
+  $("pageImg").src = `/page?i=${st.page}&t=${Date.now()}`;
+  $("pageCount").textContent = `صفحة ${st.page + 1} من ${st.pages}`;
+  $("prevBtn").disabled = st.page === 0;
+  $("nextBtn").disabled = st.page >= st.pages - 1;
+  $("undoBtn").disabled = info.log.length === 0;
+  $("saveBtn").disabled = info.log.length === 0;
+  st.edits = info.log.length;
+  $("log").replaceChildren(...info.log.map(logItem));
+  drawBoxes(); select(null); fit();
+}
+
+// "حذف «x»" -> struck-through x; "«a» ← «b»" -> struck a, then b (a proofreader's mark)
+function logItem(t) {
+  const li = document.createElement("li");
+  const m = t.match(/«(.*)» ← «(.*)»/) || t.match(/حذف «(.*)»/);
+  const del = Object.assign(document.createElement("del"), { textContent: m ? m[1] : t });
+  li.append(del);
+  if (m && m[2] !== undefined) {
+    li.append(Object.assign(document.createElement("span"), { className: "arrow", textContent: "←" }),
+              Object.assign(document.createElement("ins"), { textContent: m[2] }));
+  }
+  return li;
+}
+
+function drawBoxes() {
+  const box = $("boxes"); box.replaceChildren();
+  for (const w of st.words) {
+    const b = document.createElement("button");
+    const [x0, y0, x1, y1] = w.box;
+    Object.assign(b.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
+    b.title = w.text; b.setAttribute("aria-label", w.text);
+    b.onclick = () => select(w.id);
+    box.append(b);
+  }
+}
+
+function select(id) {
+  st.sel = id;
+  [...$("boxes").children].forEach((b, i) => b.classList.toggle("sel", i === id));
+  const w = id === null ? null : st.words[id];
+  $("idle").hidden = !!w; $("editor").hidden = !w; $("actions").hidden = !w; $("spacing").hidden = !w;
+  if (w) { $("selWord").textContent = w.text; $("newText").value = w.text; say(""); }
+}
+
+async function edit(kind) {
+  if (st.sel === null) return;
+  const body = { page: st.page, id: st.sel, spread: document.querySelector("input[name=spread]:checked").value === "1" };
+  if (kind === "replace") {
+    body.text = $("newText").value;
+    if (body.text.trim() === st.words[st.sel].text) return say("ما تغيّر شي في النص");
+  }
+  try {
+    const r = await api("/" + kind, { method: "POST", body: JSON.stringify(body) });
+    await loadPage();
+    say(r.note || (kind === "delete" ? "انحذفت الكلمة" : "انعدّلت الكلمة"), r.note ? "err" : "ok");
+  } catch (e) { say(e.message); }
+}
+
+async function undo() {
+  try { await api("/undo", { method: "POST" }); await loadPage(); say("رجّعت آخر تعديل", "ok"); }
+  catch (e) { say(e.message); }
+}
+
+async function save() {
+  if (native()) {
+    const r = await native().save_file();
+    if (!r) return;
+    if (r.error) return say(r.error);
+    st.edits = 0;
+    return say(`انحفظت النسخة في:
+${r.path}
+الملف الأصلي ما تغيّر.`, "ok");
+  }
+  try {
+    const blob = await api("/save");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = st.name.replace(/\.pdf$/i, "") + "_edited.pdf";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    say(`انحفظت النسخة باسم ${a.download} في مجلد التنزيلات. الملف الأصلي ما تغيّر.`, "ok");
+  } catch (e) { say(e.message); }
+}
+
+function fit() {
+  const stage = $("stage"), sheet = $("sheet");
+  const w = Math.min(stage.clientWidth - 48, (window.innerHeight - 140) / st.ratio * 1.0);
+  sheet.style.width = Math.max(300, w * st.zoom) + "px";
+}
+
+document.querySelectorAll("label.btn").forEach(l => l.addEventListener("click", e => {
+  if (native()) { e.preventDefault(); nativeOpen(); }
+}));
+$("picker").onchange = e => openFile(e.target.files[0]);
+$("picker2").onchange = e => openFile(e.target.files[0]);
+$("deleteBtn").onclick = () => edit("delete");
+$("replaceBtn").onclick = () => edit("replace");
+$("undoBtn").onclick = undo;
+$("saveBtn").onclick = save;
+$("prevBtn").onclick = () => { st.page--; loadPage(); };
+$("nextBtn").onclick = () => { st.page++; loadPage(); };
+$("zoomIn").onclick = () => { st.zoom = Math.min(4, st.zoom * 1.25); fit(); };
+$("zoomOut").onclick = () => { st.zoom = Math.max(0.5, st.zoom / 1.25); fit(); };
+const showOrig = on => {
+  $("sheet").classList.toggle("orig", on);
+  $("pageImg").src = `/page?i=${st.page}&orig=${on ? 1 : 0}&t=${Date.now()}`;
+};
+$("compareBtn").onpointerdown = () => showOrig(true);
+["onpointerup", "onpointerleave"].forEach(ev => $("compareBtn")[ev] = () => $("sheet").classList.contains("orig") && showOrig(false));
+$("newText").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); edit("replace"); } };
+window.onresize = fit;
+document.onkeydown = e => {
+  if (e.target.tagName === "TEXTAREA") return;
+  if (e.key === "Delete" && st.sel !== null) edit("delete");
+  if (e.key === "Escape") select(null);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
+};
+const drop = $("drop");
+["dragenter", "dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+document.addEventListener("drop", e => openFile(e.dataTransfer.files[0]));
+</script>
+</body>
+</html>
