@@ -1,10 +1,12 @@
-# تصحيح PDF
+<img src="icon.png" width="96" alt="">
+
+# PDF Editor
 
 تطبيق ويندوز صغير تحذف فيه كلمة من ملف PDF أو تعدّلها أو تصحّح خطأ إملائي فيها، بدون ما يتغيّر أي شي ثاني في الصفحة. انسوّى لصفحات الجرايد العربية الجاهزة للطباعة.
 
 ## التحميل
 
-نزّل `tasheeh-pdf.exe` من صفحة [Releases](../../releases/latest)، وشغّله بدبل كلك. ما يحتاج تثبيت ولا بايثون.
+نزّل `pdf-editor.exe` من صفحة [Releases](../../releases/latest)، وشغّله بدبل كلك. ما يحتاج تثبيت ولا بايثون.
 
 أول مرة تشغّله ممكن يطلع تحذير ويندوز "Windows protected your PC"، لأن الملف جديد وما عليه توقيع شركة. اضغط **More info** ثم **Run anyway**.
 
@@ -50,4 +52,5 @@ python -m PyInstaller --noconfirm build-exe.spec # ابنِ الـ exe في dist
 | `app.py` | النافذة (pywebview) والخادم المحلي ومربعات الفتح والحفظ |
 | `index.html` | الواجهة |
 | `check.py` | اختبار المحرّك على صفحة جريدة حقيقية |
+| `icon.png`، `icon.ico` | الأيقونة، انسوّت بـ Qwen Image 2.1 في ComfyUI |
 | `build-exe.spec` | وصفة PyInstaller، وتشيل المكتبات اللي ما يحتاجها التطبيق |

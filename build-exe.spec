@@ -10,4 +10,4 @@ a = Analysis([APP + 'app.py'], pathex=[APP], datas=[(APP + 'index.html', '.')], 
 keep = lambda toc: [t for t in toc if not t[0].replace(chr(92), '/').startswith(DROP)]
 a.binaries, a.datas = keep(a.binaries), keep(a.datas)
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='pdf-fix', console=False, upx=False, icon=APP + 'icon.ico')
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='PDF Editor', console=False, upx=False, icon=APP + 'icon.ico')

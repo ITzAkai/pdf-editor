@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from engine import Editor, EditError
 
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # inside the exe, files unpack to _MEIPASS
-TITLE = "تصحيح PDF"
+TITLE = "PDF Editor"
 state = {"ed": None, "path": None, "saved_edits": 0}
 lock = threading.Lock()
 
