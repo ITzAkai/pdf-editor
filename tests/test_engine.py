@@ -304,6 +304,72 @@ class EngineTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_axt_type1_fffd_actualtext_and_tm_scale(self):
+        # Synthetic AXt Type1 font with broken ToUnicode (<FFFD>), truncated 0xC8 ligature, ActualText & Tm scaling
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=300)
+        tu_cmap = "\n".join([
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap",
+            "/CMapName /Adobe-Identity-UCS def /CMapType 2 def",
+            "1 begincodespacerange <0000> <FFFF> endcodespacerange",
+            "12 beginbfchar",
+            "<20> <0020>",
+            "<47> <FFFD>",
+            "<4F> <062F>",
+            "<60> <FFFD>",
+            "<62> <0642>",
+            "<B0> <0634>",
+            "<C8> <0631>",
+            "<E0> <062A>",
+            "<E4> <062A>",
+            "<FC> <FFFD>",
+            "<FF> <0644062E>",
+            "<48> <0628>",
+            "endbfchar",
+            "endcmap CMapName currentdict /CMap defineresource pop end end",
+        ]).encode("ascii")
+        tu_xref = doc.get_new_xref()
+        doc.update_object(tu_xref, "<<>>")
+        doc.update_stream(tu_xref, tu_cmap)
+
+        widths = [500] * 256
+        font_xref = doc.get_new_xref()
+        w_str = " ".join(str(x) for x in widths)
+        doc.update_object(
+            font_xref,
+            f"<< /Type /Font /Subtype /Type1 /BaseFont /AAAAAA+AXtManalBold /Encoding /WinAnsiEncoding "
+            f"/FirstChar 0 /LastChar 255 /Widths [{w_str}] /ToUnicode {tu_xref} 0 R >>",
+        )
+        p_xref = page.xref
+        doc.xref_set_key(p_xref, "Resources", f"<< /Font << /T1_3 {font_xref} 0 R >> >>")
+
+        # Content stream at Tf=1 with Tm=13: الخبرات, أ (via ActualText), اقتصد
+        stream = (
+            b"BT /T1_3 1 Tf 13 0 0 13 100 200 Tm "
+            b"(\\344G\\310``\\377G)Tj "
+            b"ET\n"
+            b"BT /T1_3 1 Tf 13 0 0 13 300 200 Tm "
+            b"/Span <</ActualText (\xfe\xff\x06\x23)>>BDC (G)Tj EMC "
+            b"ET\n"
+            b"BT /T1_3 1 Tf 13 0 0 13 400 200 Tm "
+            b"(O\\260\\374\\340bG)Tj "
+            b"ET\n"
+        )
+        c_xref = doc.get_new_xref()
+        doc.update_object(c_xref, "<<>>")
+        doc.update_stream(c_xref, stream)
+        doc.xref_set_key(p_xref, "Contents", f"{c_xref} 0 R")
+
+        ed = engine.Editor(doc.tobytes())
+        # Inject missing ActualText/non-hamza check: word 0 has 0x47 (\ufffd with no hamza beside it -> ا) + 0xFF (لخ) + 0x60 0x60 (dropped) + 0xC8 (بر) + 0x47 (ا) + 0xE4 (ت) = الخبرات!
+        info = ed.page_info(0)
+        texts = [w["text"] for w in info["words"]]
+        self.assertIn("الخبرات", texts)
+        self.assertIn("أ", texts)
+        self.assertIn("اقتصد", texts)
+        self.assertFalse(any("\ufffd" in t for t in texts))
+        self.assertTrue(all(w["fs"] == 13.0 for w in info["words"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

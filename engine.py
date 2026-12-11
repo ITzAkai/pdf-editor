@@ -6,6 +6,7 @@ forms, lam-alef with optional diacritics) and laid out right-to-left before it
 is written.
 """
 import io
+import math
 import os
 import re
 import unicodedata
@@ -413,6 +414,34 @@ def _normalize_search(s):
     return " ".join(s.lower().split())
 
 
+# Legacy AXt Arabic Type1 encoding repairs (Adobe InDesign / QuarkXPress exports).
+AXT_SPLIT_HEADS = {0x53: "س", 0x54: "ش", 0x55: "ص", 0x56: "ض", 0x86: "ض", 0xF9: "س", 0xFB: "ش", 0xFC: "ص"}
+AXT_SPLIT_BOWLS = {0xA2, 0xB0}
+AXT_LIG_FIX = {
+    0xC8: ("ر", "بر"),
+    0xCC: ("ر", "ثر"),
+    0xCE: ("ر", "تر"),
+    0xCF: ("ن", "تن"),
+    0xD2: ("ر", "ير"),
+    0xD4: ("ر", "نر"),
+    0xDA: ("ن", "ين"),
+}
+AXT_HAMZA_STEMS = {
+    0x47: ("ا", {"أ", "إ", "آ"}),
+    0xC9: ("ا", {"أ", "إ", "آ"}),
+    0x68: ("و", {"ؤ"}),
+    0x83: ("و", {"ؤ"}),
+}
+
+
+def _decode_pdf_text(raw):
+    """Decode PDF literal text (UTF-16BE with BOM or Latin-1) into clean Unicode."""
+    if not isinstance(raw, bytes):
+        return ""
+    s = raw[2:].decode("utf-16-be", "replace") if raw.startswith(b"\xfe\xff") else raw.decode("latin1", "replace")
+    return _strip_controls(s)
+
+
 # ---------------------------------------------------------------- fonts
 class Font:
     def __init__(self, doc, xref):
@@ -474,9 +503,17 @@ class Font:
         typ, val = doc.xref_get_key(xref, "ToUnicode")
         if typ == "xref":
             self.tu = parse_cmap(doc.xref_stream(int(val.split()[0])) or b"")
+            if self.is_axt:
+                for c, (short_u, full_u) in AXT_LIG_FIX.items():
+                    if self.tu.get(c) == short_u:
+                        self.tu[c] = full_u
             if self.nbytes == 2:
                 for c, u in self.tu.items():
                     self.rev[u][c] += 0
+
+    @property
+    def is_axt(self):
+        return getattr(self, "subtype", "") == "Type1" and "axt" in getattr(self, "clean_name", "").lower()
 
     def width(self, code):
         return self.widths.get(code, self.dw)
@@ -641,7 +678,7 @@ def parse_cmap(data):
 
 # ---------------------------------------------------------------- text interpretation
 class TextOp:
-    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "tc", "tw", "th", "items", "baseline_y", "is_rtl")
+    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "eff_fs", "tm_xscale", "tc", "tw", "th", "items", "baseline_y", "is_rtl", "actual_text")
 
 
 class Word:
@@ -666,7 +703,7 @@ def units(op, items):
 
 def _op_scale_pts(op):
     """Points per 1/1000 TJ unit for `op`."""
-    return (op.fs * op.th) / 1000.0 if op.fs else 0.0
+    return (op.fs * op.th * getattr(op, "tm_xscale", 1.0)) / 1000.0 if op.fs else 0.0
 
 
 def _font_space_width(font):
@@ -777,12 +814,25 @@ class Editor:
         fnames = {**fonts[0], **fonts[owner]}
         gs = dict(ctm=ctm, font=None, fs=0, tc=0, tw=0, th=1, tl=0, rise=0)
         stack, tm, tlm = [], fitz.Matrix(1, 0, 0, 1, 0, 0), fitz.Matrix(1, 0, 0, 1, 0, 0)
+        mc_stack = []
         for op, a, s, e in operations(self.buf(src)):
             try:
                 if op == "q":
                     stack.append(dict(gs))
                 elif op == "Q":
                     gs = stack.pop() if stack else gs
+                elif op == "BDC":
+                    at = ""
+                    if len(a) >= 2 and isinstance(a[1], dict):
+                        s_at = _decode_pdf_text(a[1].get("ActualText"))
+                        if s_at and "\ufffd" not in s_at:
+                            at = s_at
+                    mc_stack.append(at)
+                elif op == "BMC":
+                    mc_stack.append("")
+                elif op == "EMC":
+                    if mc_stack:
+                        mc_stack.pop()
                 elif op == "cm" and len(a) == 6:
                     gs["ctm"] = fitz.Matrix(*a) * gs["ctm"]
                 elif op == "BT":
@@ -807,7 +857,8 @@ class Editor:
                         if op == '"' and len(a) == 3:
                             gs["tw"], gs["tc"] = a[0], a[1]
                         tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, -gs["tl"]) * tlm
-                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out)
+                    active_at = next((x for x in reversed(mc_stack) if x), "")
+                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out, active_at)
                 elif op == "Do" and a and a[0] in forms[owner]:
                     fx = forms[owner][a[0]]
                     used_srcs.add(("x", fx))
@@ -817,7 +868,7 @@ class Editor:
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
 
-    def _show(self, src, kind, a, s, e, gs, tm, to_page, out):
+    def _show(self, src, kind, a, s, e, gs, tm, to_page, out, actual_text=""):
         font, fs, th = gs["font"], gs["fs"], gs["th"]
         arr = a[-1] if kind == "TJ" else [a[-1]]
         if not isinstance(arr, list):
@@ -826,6 +877,11 @@ class Editor:
         t.src, t.start, t.end, t.kind = src, s, e, kind
         t.args = a[:2] if kind == '"' else []
         t.font, t.fs, t.tc, t.tw, t.th, t.items = font, fs, gs["tc"], gs["tw"], th, []
+        t.actual_text = actual_text
+        m_full = fitz.Matrix(fs * th, 0, 0, fs, 0, 0) * tm * gs["ctm"] * to_page
+        t.eff_fs = math.hypot(m_full.c, m_full.d) or abs(fs)
+        denom = abs(fs * th)
+        t.tm_xscale = (math.hypot(m_full.a, m_full.b) / denom) if denom > 1e-6 else 1.0
         base_pt = fitz.Point(0, 0) * (tm * gs["ctm"] * to_page)
         t.baseline_y = base_pt.y
         has_arabic = False
@@ -838,14 +894,21 @@ class Editor:
                     w0 = font.width(code) / 1000
                     u = font.unicode(code)
                     is_mark = bool(u) and all(_transparent(ch) for ch in u)
-                    rw = max(w0, 0.05) if (is_mark or ARABIC.search(u)) else w0
+                    rw = max(w0, 0.05) if (is_mark or ARABIC.search(u) or (u == "\ufffd" and font.is_axt)) else w0
                     trm = fitz.Matrix(fs * th, 0, 0, fs, 0, gs["rise"]) * tm * gs["ctm"] * to_page
                     rect = fitz.Rect(0, font.descent, rw, font.ascent).transform(trm)
-                    if ARABIC.search(u):
+                    if ARABIC.search(u) or (u == "\ufffd" and font.is_axt):
                         has_arabic = True
                     t.items.append(["g", code, u, rect])
                     extra = gs["tc"] + (gs["tw"] if font.nbytes == 1 and code == 32 else 0)
                     tm = fitz.Matrix(1, 0, 0, 1, (w0 * fs + extra) * th, 0) * tm
+        # Promote clean ActualText for single-glyph U+FFFD spans (excluding kashida 0x60 padding).
+        if actual_text and font is not None:
+            glyphs = [it for it in t.items if it[0] == "g" and not is_space(t, it)]
+            if len(glyphs) == 1 and "\ufffd" in glyphs[0][2] and not (font.is_axt and glyphs[0][1] == 0x60):
+                glyphs[0][2] = actual_text
+                if ARABIC.search(actual_text):
+                    has_arabic = True
         t.is_rtl = has_arabic
         if font is not None and font.ok and fs:
             out.append(t)
@@ -912,14 +975,16 @@ class Editor:
         words = []
         for grp in merged_groups:
             segs = [(f[1], f[2], f[3]) for f in grp]
-            visual_unis = []
+            raw_glyphs = []
             rect = fitz.Rect(grp[0][4])
             # Order segments left-to-right geometrically to read visual glyph sequence accurately.
             for _, op, lo, hi, r, _, _ in sorted(grp, key=lambda f: f[4].x0):
                 rect |= r
                 for it in op.items[lo:hi + 1]:
                     if it[0] == "g":
-                        visual_unis.append(it[2])
+                        raw_glyphs.append((op.font, it[1], it[2]))
+            resolved = self._resolve_visual_glyphs(raw_glyphs)
+            visual_unis = [u for _, _, u, _ in resolved if u]
             txt = _normalize_arabic("".join(to_logical(visual_unis)))
             if not txt.strip() or all(_transparent(ch) for ch in txt):
                 continue
@@ -934,6 +999,49 @@ class Editor:
 
         self.cache[("words", pno)] = words
         return words
+
+    @staticmethod
+    def _resolve_visual_glyphs(raw_glyphs):
+        """Resolve AXt split-glyph pairs, hamza base stems, and kashida padding in visual LTR order.
+
+        Returns [(font, code, resolved_unicode, learnable_bool), ...].
+        """
+        n = len(raw_glyphs)
+        if not n:
+            return []
+        has_non_kashida = any(not (f.is_axt and c == 0x60) for f, c, _ in raw_glyphs)
+        out = []
+        for i, (f, c, u) in enumerate(raw_glyphs):
+            if not f.is_axt:
+                out.append([f, c, u, True])
+                continue
+            if c == 0x60 and u in ("\ufffd", "\u0640", ""):
+                # Drop inline kashida stretch strokes inside AXt words; keep pure kashida runs as tatweel.
+                out.append([f, c, "" if has_non_kashida else "\u0640", False])
+                continue
+            if "\ufffd" in u and c in AXT_SPLIT_HEADS:
+                # Consume matching generic bowl (0xB0 / 0xA2) to the visual left across optional 0x60s.
+                j = i - 1
+                while j >= 0 and raw_glyphs[j][0].is_axt and raw_glyphs[j][1] == 0x60:
+                    j -= 1
+                if j >= 0 and raw_glyphs[j][0].is_axt and raw_glyphs[j][1] in AXT_SPLIT_BOWLS:
+                    for idx_o in range(len(out) - 1, -1, -1):
+                        if out[idx_o][0] is raw_glyphs[j][0] and out[idx_o][1] in AXT_SPLIT_BOWLS:
+                            out[idx_o][2] = ""
+                            out[idx_o][3] = False
+                            break
+                out.append([f, c, AXT_SPLIT_HEADS[c], False])
+                continue
+            if "\ufffd" in u and c in AXT_HAMZA_STEMS:
+                fallback, hamza_set = AXT_HAMZA_STEMS[c]
+                j = i - 1
+                while j >= 0 and raw_glyphs[j][0].is_axt and raw_glyphs[j][1] == 0x60:
+                    j -= 1
+                has_hamza = j >= 0 and raw_glyphs[j][2] in hamza_set
+                out.append([f, c, "" if has_hamza else fallback, not has_hamza])
+                continue
+            out.append([f, c, u, True])
+        return [tuple(x) for x in out]
 
     def _merge_adjacent_fragments(self, frags):
         if len(frags) <= 1:
@@ -1004,13 +1112,18 @@ class Editor:
                 w.segs,
                 key=lambda s: min((it[3].x0 for it in s[0].items[s[1]:s[2] + 1] if it[0] == "g"), default=0.0),
             )
-            seg_glyphs = [
-                (seg_op.font, it[1], _normalize_arabic(it[2]))
+            raw_glyphs = [
+                (seg_op.font, it[1], it[2])
                 for seg_op, slo, shi in segs_sorted
                 for it in seg_op.items[slo:shi + 1]
                 if it[0] == "g"
             ]
-            if not any(ARABIC.search(ch) for _, _, ch in seg_glyphs):
+            seg_glyphs = [
+                (f if learnable else None, c, _normalize_arabic(u))
+                for f, c, u, learnable in self._resolve_visual_glyphs(raw_glyphs)
+                if u
+            ]
+            if not seg_glyphs or not any(ARABIC.search(ch) for _, _, ch in seg_glyphs):
                 continue
             # Preserve mark attachment when PDF emits [base, mark] vs [mark, base] in visual LTR order.
             n_g = len(seg_glyphs)
@@ -1118,8 +1231,9 @@ class Editor:
     def _line_ops(self, pno, w):
         """Return contiguous same-column TextOps on the same visual baseline as `w`, sorted left-to-right."""
         wy = w.op.baseline_y
-        tol = max(0.4 * w.op.fs, 2.0)
-        gutter = max(2.2 * w.op.fs, 20.0)
+        efs = getattr(w.op, "eff_fs", w.op.fs)
+        tol = max(0.4 * efs, 2.0)
+        gutter = max(2.2 * efs, 20.0)
         row = []
         for op in self.ops(pno):
             if abs(op.baseline_y - wy) <= tol:
@@ -1174,7 +1288,7 @@ class Editor:
         if not gap_locs:
             return delta_pts, ""
 
-        avg_sw = (sum(space_widths_pts) / len(space_widths_pts)) if space_widths_pts else (0.25 * primary_op.fs)
+        avg_sw = (sum(space_widths_pts) / len(space_widths_pts)) if space_widths_pts else (0.25 * getattr(primary_op, "eff_fs", primary_op.fs))
         per_pts = delta_pts / len(gap_locs)
         note = ""
         # Cap gap expansion on deletion (`per_pts < 0`) so remaining words never have giant canyons.
@@ -1415,7 +1529,7 @@ class Editor:
         page.add_redact_annot(rect, fill=bg)
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
         shaped_vis = "".join(g for g, _ in visual_order(shape(new_text), lambda u: u[1]))
-        fs = max(6.0, min(rect.height * 0.78, w.op.fs or rect.height * 0.78))
+        fs = max(6.0, min(rect.height * 0.78, getattr(w.op, "eff_fs", w.op.fs) or rect.height * 0.78))
         fname = "FallbackArabic"
         page.insert_font(fontname=fname, fontfile=font_path)
         baseline = fitz.Point(rect.x1 - fitz.Font(fontfile=font_path).text_length(shaped_vis, fontsize=fs), rect.y1 - rect.height * 0.22)
@@ -1583,7 +1697,7 @@ class Editor:
                 "id": i,
                 "text": w.text,
                 "font_idx": fidx,
-                "fs": round(w.op.fs * abs(w.op.th), 1),
+                "fs": round(getattr(w.op, "eff_fs", w.op.fs), 1),
                 "box": [
                     (r.x0 - pr.x0) / pr.width,
                     (r.y0 - pr.y0) / pr.height,
