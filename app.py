@@ -228,6 +228,8 @@ def main():
     else:
         webview.start(private_mode=True)
     server.shutdown()
+    server.server_close()
+    os._exit(0)
 
 
 if __name__ == "__main__":
