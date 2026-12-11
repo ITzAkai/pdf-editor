@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from engine import Editor, EditError
+from engine import Editor, EditError, list_system_fonts
 
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 TITLE = "PDF Editor"
@@ -58,6 +58,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             if url.path == "/ping":
                 return self.reply(200, {"ok": True})
+            if url.path == "/sysfont":
+                fid = q.get("id", "")
+                match = next((f for f in list_system_fonts() if f["id"] == fid), None)
+                if not match:
+                    return self.reply(404, {"error": "font not found"})
+                self.send_response(200)
+                data = Path(match["path"]).read_bytes()
+                self.send_header("Content-Type", "font/ttf")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             ed = state["ed"]
             if ed is None:
                 raise EditError("افتح ملف PDF أول")
@@ -102,6 +115,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": msg, "code": code_flag})
             if url.path == "/replace_fallback":
                 return self.reply(200, {"note": ed.replace_with_fallback(d["page"], d["id"], d["text"])})
+            if url.path == "/edit_paragraph":
+                res = ed.edit_paragraph(
+                    d["page"],
+                    d["word_ids"],
+                    d["text"],
+                    font_id=d.get("font_id"),
+                    font_size=d.get("font_size"),
+                    line_height=d.get("line_height"),
+                    word_spacing=d.get("word_spacing"),
+                    align=d.get("align", "justify"),
+                    dx=d.get("dx", 0.0),
+                    dy=d.get("dy", 0.0),
+                    dw=d.get("dw", 0.0),
+                    color=d.get("color", "#000000"),
+                    bg_fill=d.get("bg_fill", "transparent"),
+                )
+                return self.reply(200, res)
             if url.path == "/undo":
                 return self.reply(200, {"page": ed.undo()})
             if url.path == "/redo":

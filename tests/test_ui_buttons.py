@@ -160,6 +160,22 @@ class UIButtonsTests(unittest.TestCase):
                     if sz:
                         break
                 results["save_ok"] = bool(sz and sz > 500)
+
+                # 13. Photoshop Paragraph mode (#modeParaBtn), live preview overlay & #psApplyBtn
+                win.evaluate_js("document.getElementById('modeParaBtn').click()")
+                time.sleep(0.15)
+                win.evaluate_js("document.querySelector('#boxes button')?.click()")
+                time.sleep(0.2)
+                results["ps_open"] = win.evaluate_js("!document.getElementById('psPanel').hidden")
+                results["ps_overlay"] = win.evaluate_js("!!document.querySelector('#psLayer .ps-overlay')")
+                win.evaluate_js("document.getElementById('psWgapNum').value = '4.0'; document.getElementById('psWgapNum').dispatchEvent(new Event('input'))")
+                win.evaluate_js("document.getElementById('psText').value = 'فقرة معدلة بالكامل بنجاح'; document.getElementById('psText').dispatchEvent(new Event('input'))")
+                e_before_ps = win.evaluate_js("st.edits")
+                win.evaluate_js("document.getElementById('psApplyBtn').click()")
+                time.sleep(1.0)
+                results["ps_applied_edits"] = win.evaluate_js("st.edits") - e_before_ps
+                results["ps_msg"] = win.evaluate_js("document.getElementById('msg').textContent")
+                win.evaluate_js("document.getElementById('modeWordBtn').click()")
             except Exception as e:
                 results["error"] = repr(e)
             finally:
@@ -200,6 +216,10 @@ class UIButtonsTests(unittest.TestCase):
         self.assertGreater(zw_up, z2)
         self.assertLess(zw_down, zw_up)
         self.assertTrue(results["save_ok"])
+        self.assertTrue(results["ps_open"])
+        self.assertTrue(results["ps_overlay"])
+        self.assertEqual(results["ps_applied_edits"], 1)
+        self.assertIn("الفقرة", results["ps_msg"])
 
 
 if __name__ == "__main__":

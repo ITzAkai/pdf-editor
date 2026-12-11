@@ -53,7 +53,35 @@
   button.danger:hover:not(:disabled) { border-color: var(--accent); }
   button.warn { color: var(--warn); border-color: #e2c98e; background: var(--warn-soft); }
 
-  main { display: grid; grid-template-columns: 350px 1fr; min-height: 0; }
+  main { display: grid; grid-template-columns: 375px 1fr; min-height: 0; }
+  .seg-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--paper); padding: 4px; border-radius: var(--radius); border: 1px solid var(--rule); }
+  .seg-tabs button { border: 0; background: transparent; padding: 5px 6px; font-size: 13px; border-radius: 6px; font-weight: 500; }
+  .seg-tabs button.active { background: var(--sheet); color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .ps-grid { display: grid; gap: 8px; margin-top: 8px; }
+  .ps-ctrl { display: grid; grid-template-columns: 82px 1fr 56px; gap: 6px; align-items: center; font-size: 12.5px; }
+  .ps-ctrl input[type="range"] { width: 100%; accent-color: #1a73e8; margin: 0; }
+  .ps-ctrl input[type="number"] { padding: 2px 5px; font-size: 12px; text-align: center; width: 100%; }
+  .ps-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .ps-row select { flex: 1; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 6px; background: #fff; }
+  .ps-align { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+  .ps-align button { padding: 4px; font-size: 12px; }
+  .ps-align button.active { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  .boxes button.grp { background: rgba(26, 115, 232, .12); outline: 1px solid rgba(26, 115, 232, .45); }
+  .ps-mask { position: absolute; pointer-events: none; background: #fff; z-index: 3; }
+  .ps-overlay {
+    position: absolute; z-index: 4; border: 1.5px dashed #1a73e8; background: rgba(255,255,255,.01);
+    box-sizing: border-box; cursor: move; user-select: none; overflow: visible;
+  }
+  .ps-overlay .ps-handle-w {
+    position: absolute; left: -5px; top: 50%; transform: translateY(-50%); width: 10px; height: 26px;
+    background: #1a73e8; border: 1.5px solid #fff; border-radius: 4px; cursor: ew-resize;
+  }
+  .ps-overlay .ps-badge {
+    position: absolute; top: -20px; right: 0; background: #1a73e8; color: #fff; font-size: 11px;
+    padding: 1px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none;
+  }
+  .ps-preview-text { width: 100%; height: 100%; pointer-events: none; overflow: visible; unicode-bidi: plaintext; }
+  .sheet.orig .ps-mask, .sheet.orig .ps-overlay { display: none; }
   aside {
     border-left: 1px solid var(--rule); background: var(--sheet);
     padding: 18px; overflow: auto; display: flex; flex-direction: column; gap: 16px;
@@ -136,6 +164,15 @@
 
 <main>
   <aside>
+    <section>
+      <h2>وضع التحديد</h2>
+      <div class="seg-tabs" role="tablist">
+        <button id="modeWordBtn" class="active" data-selmode="word">كلمة</button>
+        <button id="modeLineBtn" data-selmode="line">سطر</button>
+        <button id="modeParaBtn" data-selmode="para">فقرة (فوتوشوب)</button>
+      </div>
+    </section>
+
     <section id="searchSection" hidden>
       <h2>بحث في الملف (Ctrl+F)</h2>
       <div class="search-box">
@@ -152,8 +189,49 @@
     </section>
 
     <section id="idle">
-      <h2>الكلمة</h2>
-      <p class="hint">اضغط على أي كلمة في الصفحة عشان تحذفها أو تعدّلها.</p>
+      <h2 id="idleTitle">الكلمة</h2>
+      <p class="hint" id="idleHint">اضغط على أي كلمة في الصفحة عشان تحذفها أو تعدّلها.</p>
+    </section>
+
+    <section id="psPanel" hidden>
+      <div class="ps-row" style="justify-content:space-between">
+        <h2 style="margin:0" id="psTitle">تحرير الفقرة</h2>
+        <div class="row" style="gap:4px">
+          <button id="psAppendNextBtn" class="sm" title="ضم الفقرة أو السطر التالي لنفس المجموعة">+ ضم التالية</button>
+          <button id="psClearGrpBtn" class="sm">إلغاء</button>
+        </div>
+      </div>
+      <div class="font-meta" id="psMeta" style="margin-bottom:8px"></div>
+      <textarea id="psText" rows="5" aria-label="نص الفقرة" style="font-size:15px; line-height:1.5"></textarea>
+      <div class="ps-grid">
+        <div class="ps-row">
+          <select id="psFont" aria-label="الخط"></select>
+          <input type="color" id="psColor" value="#000000" title="لون النص" style="width:36px; height:30px; padding:1px; border:1px solid var(--rule); border-radius:6px; background:#fff">
+        </div>
+        <div class="ps-align" id="psAlign">
+          <button data-align="justify" class="active">ضبط</button>
+          <button data-align="right">يمين</button>
+          <button data-align="center">وسط</button>
+          <button data-align="left">يسار</button>
+        </div>
+        <label class="ps-ctrl"><span>حجم الخط</span><input type="range" id="psSize" min="6" max="60" step="0.5"><input type="number" id="psSizeNum" min="4" max="144" step="0.5"></label>
+        <label class="ps-ctrl"><span>تباعد الأسطر</span><input type="range" id="psLeading" min="6" max="80" step="0.5"><input type="number" id="psLeadingNum" min="4" max="200" step="0.5"></label>
+        <label class="ps-ctrl"><span>تباعد الكلمات</span><input type="range" id="psWgap" min="-1" max="25" step="0.2"><input type="number" id="psWgapNum" min="-2" max="60" step="0.2"></label>
+        <label class="ps-ctrl"><span>عرض الصندوق</span><input type="range" id="psDw" min="-150" max="250" step="1"><input type="number" id="psDwNum" min="-300" max="500" step="1"></label>
+        <label class="ps-ctrl"><span>إزاحة أفقية X</span><input type="range" id="psDx" min="-150" max="150" step="0.5"><input type="number" id="psDxNum" min="-400" max="400" step="0.5"></label>
+        <label class="ps-ctrl"><span>إزاحة عمودية Y</span><input type="range" id="psDy" min="-150" max="150" step="0.5"><input type="number" id="psDyNum" min="-400" max="400" step="0.5"></label>
+        <div class="ps-row" style="justify-content:space-between; font-size:12.5px">
+          <label style="display:flex; gap:5px; align-items:center; cursor:pointer"><input type="checkbox" id="psLive" checked> معاينة حية</label>
+          <select id="psBg" style="flex:0 1 auto; font-size:12px; padding:2px 6px">
+            <option value="transparent">خلفية شفافة (تحفظ الأصل)</option>
+            <option value="#ffffff">خلفية بيضاء</option>
+          </select>
+        </div>
+        <div class="row" style="margin-top:4px">
+          <button id="psApplyBtn" class="primary" style="flex:1">تطبيق على الملف (Ctrl+Enter)</button>
+          <button id="psResetBtn" class="sm">إعادة ضبط</button>
+        </div>
+      </div>
     </section>
 
     <section id="editor" hidden>
@@ -225,6 +303,7 @@
       <div class="sheet" id="sheet">
         <img id="pageImg" alt="الصفحة">
         <div class="boxes" id="boxes"></div>
+        <div id="psLayer"></div>
       </div>
     </div>
   </div>
@@ -233,10 +312,14 @@
 <script>
 const $ = id => document.getElementById(id);
 const st = {
-  page: 0, pages: 0, words: [], fonts: [], fontFilter: null, sel: null, zoom: 1, name: "",
-  edits: 0, ratio: 1.4, curUrl: null, origUrl: null,
+  page: 0, pages: 0, pageW: 595, pageH: 842,
+  words: [], lines: [], paragraphs: [], fonts: [], sysFonts: [],
+  fontFilter: null, sel: null, selMode: "word",
+  grpWordIds: [], grpLineIds: [], grpParaIds: [], grpBase: null,
+  zoom: 1, name: "", edits: 0, ratio: 1.4, curUrl: null, origUrl: null,
   hits: [], hitIdx: -1
 };
+let loadedFontFaces = false;
 
 async function api(path, opts = {}) {
   document.body.classList.add("busy");
@@ -301,7 +384,11 @@ async function refreshPageImage(preloadOrig = true) {
 
 async function loadPage(selectWordId = null) {
   const info = await api(`/words?i=${st.page}`);
-  st.pages = info.pages; st.words = info.words; st.fonts = info.fonts || []; st.fontFilter = null; st.ratio = info.ratio;
+  st.pages = info.pages; st.pageW = info.page_w || 595; st.pageH = info.page_h || 842;
+  st.words = info.words; st.lines = info.lines || []; st.paragraphs = info.paragraphs || [];
+  st.fonts = info.fonts || []; st.sysFonts = info.sys_fonts || [];
+  st.fontFilter = null; st.ratio = info.ratio;
+  ensureSysFontFaces();
   await refreshPageImage(true);
   $("pageInput").value = st.page + 1;
   $("pageInput").max = st.pages;
@@ -315,12 +402,23 @@ async function loadPage(selectWordId = null) {
   st.edits = info.log.length;
   $("log").replaceChildren(...info.log.map(logItem));
   renderFonts();
+  clearGroup();
   drawBoxes();
   select(selectWordId);
   fit();
   if (selectWordId !== null && $("boxes").children[selectWordId]) {
     $("boxes").children[selectWordId].scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
   }
+}
+
+function ensureSysFontFaces() {
+  if (loadedFontFaces || !st.sysFonts.length) return;
+  loadedFontFaces = true;
+  const style = document.createElement("style");
+  style.textContent = st.sysFonts.map(f => `@font-face { font-family: "PS_${f.id}"; src: url("/sysfont?id=${encodeURIComponent(f.id)}"); font-display: swap; }`).join("\n");
+  document.head.appendChild(style);
+  const sel = $("psFont");
+  sel.replaceChildren(...st.sysFonts.map(f => Object.assign(document.createElement("option"), { value: f.id, textContent: f.name })));
 }
 
 function logItem(entry) {
@@ -364,6 +462,7 @@ function renderFonts() {
 function drawBoxes() {
   const box = $("boxes"); box.replaceChildren();
   const pageHits = new Set(st.hits.filter(h => h.page === st.page).map(h => h.id));
+  const grpSet = new Set(st.grpWordIds);
   for (const w of st.words) {
     const b = document.createElement("button");
     const [x0, y0, x1, y1] = w.box;
@@ -371,17 +470,288 @@ function drawBoxes() {
     b.title = w.text; b.setAttribute("aria-label", w.text);
     if (pageHits.has(w.id)) b.classList.add("hit");
     if (st.fontFilter !== null && w.font_idx === st.fontFilter) b.classList.add("fhit");
-    b.onclick = () => select(w.id);
+    if (grpSet.has(w.id)) b.classList.add("grp");
+    b.onclick = ev => onBoxClick(w.id, ev);
     box.append(b);
   }
 }
 
+function setSelMode(mode) {
+  st.selMode = mode;
+  document.querySelectorAll("[data-selmode]").forEach(btn => btn.classList.toggle("active", btn.dataset.selmode === mode));
+  clearGroup();
+  select(null);
+  const titles = { word: ["الكلمة", "اضغط على أي كلمة في الصفحة عشان تحذفها أو تعدّلها."], line: ["السطر", "اضغط على أي سطر لتعديله، أو Shift+اضغط لضم سطور أخرى."], para: ["الفقرة (فوتوشوب)", "اضغط على أي فقرة لتحريرها كاملة والتحكم بالتباعد والخط. استخدم Shift+ضغط أو (+ ضم التالية) لتجميع عدة فقرات معاً."] };
+  const [t, h] = titles[mode] || titles.word;
+  $("idleTitle").textContent = t;
+  $("idleHint").textContent = h;
+}
+
+function onBoxClick(wid, ev) {
+  if (st.selMode === "word") return select(wid);
+  const w = st.words[wid];
+  if (!w) return;
+  const append = !!(ev && ev.shiftKey);
+  if (st.selMode === "line") {
+    const lid = w.line_id;
+    if (lid < 0 || !st.lines[lid]) return;
+    if (append && st.grpLineIds.length) {
+      if (!st.grpLineIds.includes(lid)) st.grpLineIds.push(lid);
+    } else {
+      st.grpLineIds = [lid];
+    }
+    loadGroupFromLines(st.grpLineIds);
+  } else {
+    const pid = w.para_id;
+    if (pid < 0 || !st.paragraphs[pid]) return;
+    if (append && st.grpParaIds.length) {
+      if (!st.grpParaIds.includes(pid)) st.grpParaIds.push(pid);
+    } else {
+      st.grpParaIds = [pid];
+    }
+    loadGroupFromParagraphs(st.grpParaIds);
+  }
+}
+
+function clearGroup() {
+  st.grpWordIds = []; st.grpLineIds = []; st.grpParaIds = []; st.grpBase = null;
+  $("psPanel").hidden = true;
+  $("psLayer").replaceChildren();
+  [...$("boxes").children].forEach(b => b.classList.remove("grp"));
+}
+
+function loadGroupFromLines(lineIds) {
+  const ordered = [...new Set(lineIds)].sort((a, b) => a - b);
+  st.grpLineIds = ordered;
+  const lines = ordered.map(id => st.lines[id]).filter(Boolean);
+  if (!lines.length) return clearGroup();
+  const wids = lines.flatMap(l => l.word_ids);
+  const lead = lines.length >= 2 ? Math.round((lines[1].baseline - lines[0].baseline) * 10) / 10 : Math.round(lines[0].fs * 1.15 * 10) / 10;
+  initGroupEditor(wids, lines.map(l => l.text).join("\n"), lines, lines[0].fs, lead, lines[0].word_gap, "right", lines[0].font_idx, lines[0].is_rtl, `${lines.length} سطر · ${wids.length} كلمة`);
+}
+
+function loadGroupFromParagraphs(paraIds) {
+  const ordered = [...new Set(paraIds)].sort((a, b) => a - b);
+  st.grpParaIds = ordered;
+  const paras = ordered.map(id => st.paragraphs[id]).filter(Boolean);
+  if (!paras.length) return clearGroup();
+  const lIds = paras.flatMap(p => p.line_ids);
+  st.grpLineIds = lIds;
+  const lines = lIds.map(id => st.lines[id]).filter(Boolean);
+  const wids = paras.flatMap(p => p.word_ids);
+  initGroupEditor(wids, paras.map(p => p.text).join("\n"), lines, paras[0].fs, paras[0].leading, paras[0].word_gap, paras[0].align, paras[0].font_idx, paras[0].is_rtl, `${paras.length} فقرة · ${lines.length} سطر · ${wids.length} كلمة`);
+}
+
+function initGroupEditor(wids, text, lines, fs, leading, wgap, align, fontIdx, isRtl, badgeText) {
+  st.sel = null;
+  st.grpWordIds = wids;
+  let [x0, y0, x1, y1] = lines[0].rect_pts;
+  for (const l of lines.slice(1)) {
+    x0 = Math.min(x0, l.rect_pts[0]); y0 = Math.min(y0, l.rect_pts[1]);
+    x1 = Math.max(x1, l.rect_pts[2]); y1 = Math.max(y1, l.rect_pts[3]);
+  }
+  const f = st.fonts[fontIdx];
+  const sysId = (f && f.sys_match) || (st.sysFonts[0] ? st.sysFonts[0].id : "");
+  st.grpBase = { x0, y0, x1, y1, fs, leading, wgap, align, sysId, isRtl, lines, text };
+
+  $("idle").hidden = true; $("editor").hidden = true; $("actions").hidden = true; $("spacing").hidden = true;
+  $("psPanel").hidden = false;
+  $("psTitle").textContent = st.selMode === "line" ? "تحرير السطر (فوتوشوب)" : "تحرير الفقرة (فوتوشوب)";
+  $("psMeta").textContent = `${badgeText} · الخط الأصلي: ${f ? f.name : "-"} (${fs} pt)`;
+  $("psText").value = text;
+  $("psText").dir = isRtl ? "rtl" : "ltr";
+  if (sysId) $("psFont").value = sysId;
+  $("psColor").value = "#000000";
+  $("psBg").value = "transparent";
+  setPsNumeric("Size", fs);
+  setPsNumeric("Leading", leading);
+  setPsNumeric("Wgap", wgap);
+  setPsNumeric("Dw", 0);
+  setPsNumeric("Dx", 0);
+  setPsNumeric("Dy", 0);
+  setPsAlign(align);
+  const grpSet = new Set(wids);
+  [...$("boxes").children].forEach((b, i) => { b.classList.remove("sel"); b.classList.toggle("grp", grpSet.has(i)); });
+  say("");
+  renderPsPreview();
+}
+
+function setPsNumeric(key, val) {
+  $("ps" + key).value = val;
+  $("ps" + key + "Num").value = val;
+}
+function setPsAlign(al) {
+  document.querySelectorAll("#psAlign button").forEach(b => b.classList.toggle("active", b.dataset.align === al));
+}
+function curPsAlign() {
+  const b = document.querySelector("#psAlign button.active");
+  return b ? b.dataset.align : "justify";
+}
+
+function appendNextInColumn() {
+  if (st.selMode === "para" && st.grpParaIds.length) {
+    const lastId = st.grpParaIds[st.grpParaIds.length - 1];
+    const last = st.paragraphs[lastId];
+    if (!last) return;
+    const [lx0, , lx1, ly1] = last.rect_pts;
+    let best = null, bestDy = 1e9;
+    for (const p of st.paragraphs) {
+      if (st.grpParaIds.includes(p.id)) continue;
+      const [px0, py0, px1] = p.rect_pts;
+      const ov = Math.min(lx1, px1) - Math.max(lx0, px0);
+      const dy = py0 - ly1;
+      if (ov > 20 && dy >= -6 && dy < bestDy) { bestDy = dy; best = p.id; }
+    }
+    if (best !== null) {
+      st.grpParaIds.push(best);
+      loadGroupFromParagraphs(st.grpParaIds);
+    } else say("ما فيه فقرة إضافية تحتها في نفس العمود", "err");
+  } else if (st.selMode === "line" && st.grpLineIds.length) {
+    const lastId = st.grpLineIds[st.grpLineIds.length - 1];
+    const last = st.lines[lastId];
+    if (!last) return;
+    const [lx0, , lx1, ly1] = last.rect_pts;
+    let best = null, bestDy = 1e9;
+    for (const l of st.lines) {
+      if (st.grpLineIds.includes(l.id)) continue;
+      const [px0, py0, px1] = l.rect_pts;
+      const ov = Math.min(lx1, px1) - Math.max(lx0, px0);
+      const dy = py0 - ly1;
+      if (ov > 15 && dy >= -6 && dy < bestDy) { bestDy = dy; best = l.id; }
+    }
+    if (best !== null) {
+      st.grpLineIds.push(best);
+      loadGroupFromLines(st.grpLineIds);
+    } else say("ما فيه سطر إضافي تحته في نفس العمود", "err");
+  }
+}
+
+function renderPsPreview() {
+  const layer = $("psLayer");
+  layer.replaceChildren();
+  if (!st.grpBase || $("psPanel").hidden) return;
+  const g = st.grpBase;
+  const pxScale = $("sheet").clientWidth / (st.pageW || 595);
+  const dx = parseFloat($("psDxNum").value || 0);
+  const dy = parseFloat($("psDyNum").value || 0);
+  const dw = parseFloat($("psDwNum").value || 0);
+  const fs = parseFloat($("psSizeNum").value || g.fs);
+  const lh = parseFloat($("psLeadingNum").value || g.leading);
+  const wgap = parseFloat($("psWgapNum").value || g.wgap);
+  const align = curPsAlign();
+  const liveOn = $("psLive").checked;
+  const bx1 = (align === "right" || align === "justify") && g.isRtl ? (g.x1 + dx) : (g.x1 + dx + dw);
+  const bx0 = (align === "right" || align === "justify") && g.isRtl ? (g.x0 + dx - dw) : (g.x0 + dx);
+  const boxW = Math.max(20, bx1 - bx0);
+  const boxH = Math.max(fs * 1.4, g.y1 - g.y0);
+
+  if (liveOn) {
+    for (const l of g.lines) {
+      const m = document.createElement("div");
+      m.className = "ps-mask";
+      const [rx0, ry0, rx1, ry1] = l.rect_pts;
+      Object.assign(m.style, {
+        left: (rx0 * pxScale) + "px", top: (ry0 * pxScale) + "px",
+        width: ((rx1 - rx0) * pxScale) + "px", height: ((ry1 - ry0) * pxScale) + "px",
+      });
+      layer.append(m);
+    }
+  }
+
+  const ov = document.createElement("div");
+  ov.className = "ps-overlay";
+  Object.assign(ov.style, {
+    left: (bx0 * pxScale) + "px", top: ((g.y0 + dy) * pxScale) + "px",
+    width: (boxW * pxScale) + "px", minHeight: (boxH * pxScale) + "px",
+  });
+  const badge = Object.assign(document.createElement("span"), {
+    className: "ps-badge", textContent: `${Math.round(boxW)}×${Math.round(boxH)}pt · اسحب للتحريك`,
+  });
+  const hw = Object.assign(document.createElement("div"), { className: "ps-handle-w", title: "اسحب لتغيير عرض الصندوق" });
+  ov.append(badge, hw);
+
+  if (liveOn) {
+    const pre = document.createElement("div");
+    pre.className = "ps-preview-text";
+    const fid = $("psFont").value;
+    Object.assign(pre.style, {
+      fontFamily: fid ? `"PS_${fid}", Tahoma, sans-serif` : "Tahoma, sans-serif",
+      fontSize: (fs * pxScale) + "px",
+      lineHeight: (lh * pxScale) + "px",
+      wordSpacing: ((wgap - fs * 0.25) * pxScale) + "px",
+      textAlign: align,
+      textAlignLast: g.isRtl ? (align === "center" ? "center" : (align === "left" ? "left" : "right")) : (align === "center" ? "center" : "left"),
+      direction: g.isRtl ? "rtl" : "ltr",
+      color: $("psColor").value || "#000000",
+      whiteSpace: "pre-wrap",
+    });
+    pre.textContent = $("psText").value;
+    ov.append(pre);
+  }
+
+  // Interactive Photoshop-style drag to move (dx/dy) & left-handle drag to resize width (dw)
+  ov.onpointerdown = e => {
+    if (e.target === hw) return;
+    e.preventDefault();
+    const sx = e.clientX, sy = e.clientY, startDx = dx, startDy = dy;
+    const move = ev => {
+      const s = $("sheet").clientWidth / (st.pageW || 595);
+      setPsNumeric("Dx", Math.round((startDx + (ev.clientX - sx) / s) * 2) / 2);
+      setPsNumeric("Dy", Math.round((startDy + (ev.clientY - sy) / s) * 2) / 2);
+      renderPsPreview();
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  };
+  hw.onpointerdown = e => {
+    e.stopPropagation(); e.preventDefault();
+    const sx = e.clientX, startDw = dw;
+    const move = ev => {
+      const s = $("sheet").clientWidth / (st.pageW || 595);
+      const sign = ((align === "right" || align === "justify") && g.isRtl) ? -1 : 1;
+      setPsNumeric("Dw", Math.round(startDw + sign * (ev.clientX - sx) / s));
+      renderPsPreview();
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  };
+  layer.append(ov);
+}
+
+async function applyParagraphEdit() {
+  if (!st.grpBase || !st.grpWordIds.length) return;
+  try {
+    const r = await api("/edit_paragraph", {
+      method: "POST",
+      body: JSON.stringify({
+        page: st.page,
+        word_ids: st.grpWordIds,
+        text: $("psText").value,
+        font_id: $("psFont").value,
+        font_size: parseFloat($("psSizeNum").value),
+        line_height: parseFloat($("psLeadingNum").value),
+        word_spacing: parseFloat($("psWgapNum").value),
+        align: curPsAlign(),
+        dx: parseFloat($("psDxNum").value || 0),
+        dy: parseFloat($("psDyNum").value || 0),
+        dw: parseFloat($("psDwNum").value || 0),
+        color: $("psColor").value,
+        bg_fill: $("psBg").value,
+      }),
+    });
+    await loadPage();
+    say(r.overflow ? `انعدّلت الفقرة (${r.lines} أسطر - أطول قليلاً من المساحة الأصلية)` : `انعدّلت الفقرة (${r.lines} أسطر) بنجاح`, r.overflow ? "err" : "ok");
+  } catch (e) { say(e.message); }
+}
+
 function select(id) {
   st.sel = id;
+  if (id !== null && st.grpWordIds.length) clearGroup();
   setFallbackVisible(false);
   [...$("boxes").children].forEach((b, i) => b.classList.toggle("sel", i === id));
   const w = id === null || !st.words[id] ? null : st.words[id];
-  $("idle").hidden = !!w; $("editor").hidden = !w; $("actions").hidden = !w; $("spacing").hidden = !w;
+  $("idle").hidden = !!w || !!(st.grpWordIds.length);
+  $("editor").hidden = !w; $("actions").hidden = !w; $("spacing").hidden = !w;
   if (w) {
     $("selWord").textContent = w.text;
     $("newText").value = w.text;
@@ -527,6 +897,7 @@ function fit() {
   const stage = $("stage"), sheet = $("sheet");
   const w = Math.min(stage.clientWidth - 48, (window.innerHeight - 140) / st.ratio * 1.0);
   sheet.style.width = Math.max(300, w * st.zoom) + "px";
+  renderPsPreview();
 }
 
 document.querySelectorAll("label.btn").forEach(l => l.addEventListener("click", e => {
@@ -625,6 +996,31 @@ $("newText").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); edit("replace"); }
   if (e.key === "Escape") { e.preventDefault(); select(null); $("newText").blur(); }
 };
+document.querySelectorAll("[data-selmode]").forEach(btn => btn.onclick = () => setSelMode(btn.dataset.selmode));
+["Size", "Leading", "Wgap", "Dw", "Dx", "Dy"].forEach(k => {
+  $("ps" + k).oninput = e => { $("ps" + k + "Num").value = e.target.value; renderPsPreview(); };
+  $("ps" + k + "Num").oninput = e => { $("ps" + k).value = e.target.value; renderPsPreview(); };
+});
+["psText", "psFont", "psColor", "psLive", "psBg"].forEach(id => {
+  $(id).oninput = renderPsPreview;
+  $(id).onchange = renderPsPreview;
+});
+document.querySelectorAll("#psAlign button").forEach(b => b.onclick = () => { setPsAlign(b.dataset.align); renderPsPreview(); });
+$("psAppendNextBtn").onclick = appendNextInColumn;
+$("psClearGrpBtn").onclick = () => { clearGroup(); select(null); };
+$("psResetBtn").onclick = () => {
+  if (!st.grpBase) return;
+  const g = st.grpBase;
+  $("psText").value = g.text; if (g.sysId) $("psFont").value = g.sysId;
+  setPsNumeric("Size", g.fs); setPsNumeric("Leading", g.leading); setPsNumeric("Wgap", g.wgap);
+  setPsNumeric("Dw", 0); setPsNumeric("Dx", 0); setPsNumeric("Dy", 0);
+  setPsAlign(g.align); renderPsPreview();
+};
+$("psApplyBtn").onclick = applyParagraphEdit;
+$("psText").onkeydown = e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); applyParagraphEdit(); }
+  if (e.key === "Escape") { e.preventDefault(); clearGroup(); select(null); $("psText").blur(); }
+};
 window.onresize = fit;
 document.onkeydown = e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
@@ -635,7 +1031,7 @@ document.onkeydown = e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
   if (e.key === "Delete" && st.sel !== null) edit("delete");
-  if (e.key === "Escape") select(null);
+  if (e.key === "Escape") { clearGroup(); select(null); }
 };
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));

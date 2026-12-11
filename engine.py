@@ -724,12 +724,97 @@ def _rect_gap_pts(r1, r2):
 
 
 def _find_system_arabic_font():
+    fonts = list_system_fonts()
+    return fonts[0]["path"] if fonts else None
+
+
+_SYS_FONT_CANDIDATES = (
+    ("majallab", "Sakkal Majalla Bold (صحفي عريض)", "majallab.ttf", True),
+    ("majalla", "Sakkal Majalla (صحفي)", "majalla.ttf", False),
+    ("amiri-b", "Amiri Bold (أميري عريض)", "ArbFONTS-Amiri Bold.ttf", True),
+    ("amiri", "Amiri (أميري)", "ArbFONTS-Amiri.ttf", False),
+    ("tradbdo", "Traditional Arabic Bold (تقليدي عريض)", "tradbdo.ttf", True),
+    ("trado", "Traditional Arabic (تقليدي)", "trado.ttf", False),
+    ("simpbdo", "Simplified Arabic Bold (مبسّط عريض)", "simpbdo.ttf", True),
+    ("simpo", "Simplified Arabic (مبسّط)", "simpo.ttf", False),
+    ("arialbd", "Arial Bold (عريض)", "arialbd.ttf", True),
+    ("arial", "Arial", "arial.ttf", False),
+    ("tahomabd", "Tahoma Bold (عريض)", "tahomabd.ttf", True),
+    ("tahoma", "Tahoma", "tahoma.ttf", False),
+    ("timesbd", "Times New Roman Bold (عريض)", "timesbd.ttf", True),
+    ("times", "Times New Roman", "times.ttf", False),
+)
+_SYS_FONTS_CACHE = None
+
+
+def list_system_fonts():
+    """Discover installed Arabic-capable TTF fonts supporting presentation-form glyphs."""
+    global _SYS_FONTS_CACHE
+    if _SYS_FONTS_CACHE is not None:
+        return _SYS_FONTS_CACHE
     win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    for name in ("arial.ttf", "tahoma.ttf", "segoeui.ttf", "times.ttf", "calibri.ttf"):
-        p = win_fonts / name
-        if p.exists():
-            return str(p)
-    return None
+    found = []
+    for fid, label, fname, is_bold in _SYS_FONT_CANDIDATES:
+        p = win_fonts / fname
+        if not p.exists():
+            continue
+        try:
+            f = fitz.Font(fontfile=str(p))
+            if f.has_glyph(0x0628) and f.has_glyph(0x0645) and f.has_glyph(0xFE91) and f.has_glyph(0xFEE3):
+                found.append({"id": fid, "name": label, "path": str(p), "bold": is_bold})
+        except Exception:
+            continue
+    _SYS_FONTS_CACHE = found
+    return found
+
+
+def match_system_font(pdf_font_name=""):
+    """Pick the closest installed Arabic TTF ID matching `pdf_font_name` weight/style."""
+    fonts = list_system_fonts()
+    if not fonts:
+        return ""
+    low = (pdf_font_name or "").lower()
+    want_bold = any(k in low for k in ("bold", "black", "heavy", "semi", "demi", "75", "85", "bd"))
+    by_id = {f["id"]: f for f in fonts}
+    if want_bold:
+        for fid in ("majallab", "tradbdo", "amiri-b", "simpbdo", "arialbd", "tahomabd", "timesbd"):
+            if fid in by_id:
+                return fid
+    else:
+        for fid in ("majalla", "trado", "amiri", "simpo", "arial", "tahoma", "times"):
+            if fid in by_id:
+                return fid
+    return fonts[0]["id"]
+
+
+def _resolve_system_font(font_id=None, pdf_font_name=""):
+    fonts = list_system_fonts()
+    by_id = {f["id"]: f for f in fonts}
+    if font_id and font_id in by_id:
+        return by_id[font_id]
+    fid = match_system_font(pdf_font_name)
+    return by_id.get(fid) if fid else (fonts[0] if fonts else None)
+
+
+def _shape_token_visual(tok):
+    """Shape an Arabic/LTR/mixed word into visual glyph order for direct TTF `insert_text`."""
+    tok = _normalize_arabic(unicodedata.normalize("NFC", _strip_controls(tok)))
+    if ARABIC.search(tok):
+        vis = visual_order(shape(tok), lambda u: u[1])
+        return "".join(MIRROR.get(g, g) if not LTR_CHAR.match(b) else g for g, b in vis)
+    return tok
+
+
+def _parse_hex_color(hex_str, default=(0.0, 0.0, 0.0)):
+    if not isinstance(hex_str, str):
+        return default
+    s = hex_str.strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        except ValueError:
+            pass
+    return default
 
 
 class Editor:
@@ -1565,6 +1650,192 @@ class Editor:
         self._recompute_touched()
         return "انرسمت الكلمة بخط بديل بدون تغيير باقي الصفحة."
 
+    def _layout_paragraph_lines(self, text, font_obj, fs, box_w, word_spacing, is_rtl):
+        """Wrap paragraphs separated by newlines into visual lines with exact word metrics."""
+        paragraphs = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        wrapped = []  # list of (words_list, is_last_line_of_para)
+        max_w = max(float(box_w), fs * 1.5)
+        wsp = float(word_spacing)
+        for p_txt in paragraphs:
+            tokens = [t for t in p_txt.split() if t]
+            if not tokens:
+                wrapped.append(([], True))
+                continue
+            cur_words = []
+            cur_w = 0.0
+            for tok in tokens:
+                vis = _shape_token_visual(tok)
+                tw = max(font_obj.text_length(vis, fontsize=fs), 0.5)
+                needed = tw if not cur_words else (cur_w + wsp + tw)
+                if cur_words and needed > max_w:
+                    wrapped.append((cur_words, False))
+                    cur_words = [(tok, vis, tw)]
+                    cur_w = tw
+                else:
+                    cur_words.append((tok, vis, tw))
+                    cur_w = needed
+            if cur_words:
+                wrapped.append((cur_words, True))
+        return wrapped
+
+    def edit_paragraph(
+        self,
+        pno,
+        word_ids,
+        text,
+        font_id=None,
+        font_size=None,
+        line_height=None,
+        word_spacing=None,
+        align="justify",
+        dx=0.0,
+        dy=0.0,
+        dw=0.0,
+        color="#000000",
+        bg_fill="transparent",
+    ):
+        """Photoshop-style grouped paragraph/line reflow with exact typography & spacing control."""
+        if not 0 <= pno < len(self.doc):
+            raise EditError("الصفحة غير موجودة")
+        words = self.words(pno)
+        valid_ids = sorted({int(i) for i in (word_ids or []) if 0 <= int(i) < len(words)})
+        if not valid_ids:
+            raise EditError("اختر سطر أو فقرة أولاً")
+        new_text = _strip_controls(text or "").strip()
+        if not new_text:
+            raise EditError("اكتب النص الجديد أو استخدم حذف")
+
+        sys_font = _resolve_system_font(font_id, words[valid_ids[0]].op.font.clean_name)
+        if not sys_font:
+            raise EditError("ما لقيت خط عربي مناسب في النظام")
+
+        page = self.doc[pno]
+        rot = page.rotation_matrix
+        target_ws = [words[i] for i in valid_ids]
+        target_rects = [w.rect * rot for w in target_ws]
+
+        # Build tight per-line redaction rects so adjacent columns/lines are never clipped.
+        line_clusters = []
+        for r in target_rects:
+            ymid = (r.y0 + r.y1) / 2.0
+            placed = False
+            for cl in line_clusters:
+                if abs(cl["ymid"] - ymid) <= max(4.0, 0.45 * cl["h"]):
+                    cl["rects"].append(r)
+                    u = fitz.Rect(cl["rects"][0])
+                    for rr in cl["rects"][1:]:
+                        u |= rr
+                    cl["ymid"] = (u.y0 + u.y1) / 2.0
+                    cl["h"] = u.height
+                    placed = True
+                    break
+            if not placed:
+                line_clusters.append({"ymid": ymid, "h": max(r.height, 4.0), "rects": [r]})
+
+        line_clusters.sort(key=lambda c: c["ymid"])
+        box_rect = fitz.Rect(target_rects[0])
+        for r in target_rects[1:]:
+            box_rect |= r
+
+        def_fs = round(sum(getattr(w.op, "eff_fs", w.op.fs) for w in target_ws) / len(target_ws), 2)
+        fs = max(4.0, min(144.0, float(font_size if font_size is not None else def_fs)))
+        if line_height is None:
+            if len(line_clusters) >= 2:
+                gaps = [line_clusters[k]["ymid"] - line_clusters[k - 1]["ymid"] for k in range(1, len(line_clusters))]
+                lh = round(sum(gaps) / len(gaps), 2)
+            else:
+                lh = round(fs * 1.15, 2)
+        else:
+            lh = max(4.0, min(200.0, float(line_height)))
+        wsp = float(word_spacing if word_spacing is not None else max(fs * 0.16, 1.5))
+        is_rtl = bool(ARABIC.search(new_text) or any(ARABIC.search(w.text) for w in target_ws))
+
+        dx, dy, dw = float(dx or 0.0), float(dy or 0.0), float(dw or 0.0)
+        if align in ("right", "justify") and is_rtl:
+            bx1 = box_rect.x1 + dx
+            bx0 = box_rect.x0 + dx - dw
+        else:
+            bx0 = box_rect.x0 + dx
+            bx1 = box_rect.x1 + dx + dw
+        box_w = max(20.0, bx1 - bx0)
+
+        prev_bytes = self.doc.tobytes(garbage=0, deflate=True)
+
+        # Redact each original line tightly with transparent (default) or explicit fill.
+        redact_fill = False if bg_fill == "transparent" else _parse_hex_color(bg_fill, default=(1.0, 1.0, 1.0))
+        for cl in line_clusters:
+            u = fitz.Rect(cl["rects"][0])
+            for rr in cl["rects"][1:]:
+                u |= rr
+            tight = fitz.Rect(u.x0 + 0.3, u.y0 + 0.3, u.x1 - 0.3, u.y1 - 0.3)
+            if tight.is_empty:
+                tight = u
+            page.add_redact_annot(tight, fill=redact_fill)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+
+        ttf = fitz.Font(fontfile=sys_font["path"])
+        fname = f"PS_{sys_font['id']}"
+        page.insert_font(fontname=fname, fontfile=sys_font["path"])
+        rgb = _parse_hex_color(color, default=(0.0, 0.0, 0.0))
+
+        lines_layout = self._layout_paragraph_lines(new_text, ttf, fs, box_w, wsp, is_rtl)
+        top_u = fitz.Rect(line_clusters[0]["rects"][0])
+        for rr in line_clusters[0]["rects"][1:]:
+            top_u |= rr
+        # Match original visual baseline of first line cleanly.
+        start_y = (top_u.y1 - top_u.height * 0.22) + dy
+
+        for li, (wlist, is_last_para_line) in enumerate(lines_layout):
+            if not wlist:
+                continue
+            by = start_y + li * lh
+            sum_w = sum(item[2] for item in wlist)
+            gaps = len(wlist) - 1
+            eff_gap = wsp
+            eff_align = align
+            if align == "justify":
+                if not is_last_para_line and gaps > 0:
+                    natural = (box_w - sum_w) / gaps
+                    if -wsp * 0.5 <= natural <= max(fs * 1.4, wsp * 6.0):
+                        eff_gap = natural
+                    else:
+                        eff_align = "right" if is_rtl else "left"
+                else:
+                    eff_align = "right" if is_rtl else "left"
+            total_w = sum_w + gaps * eff_gap
+            if is_rtl:
+                if eff_align in ("right", "justify"):
+                    cur_right = bx1
+                elif eff_align == "center":
+                    cur_right = bx0 + (box_w + total_w) / 2.0
+                else:
+                    cur_right = bx0 + total_w
+                for _, vis, tw in wlist:
+                    wx = cur_right - tw
+                    page.insert_text((wx, by), vis, fontname=fname, fontsize=fs, color=rgb)
+                    cur_right -= tw + eff_gap
+            else:
+                if eff_align in ("left", "justify"):
+                    cur_left = bx0
+                elif eff_align == "center":
+                    cur_left = bx0 + (box_w - total_w) / 2.0
+                else:
+                    cur_left = bx1 - total_w
+                for _, vis, tw in wlist:
+                    page.insert_text((cur_left, by), vis, fontname=fname, fontsize=fs, color=rgb)
+                    cur_left += tw + eff_gap
+
+        self.bufs.clear()
+        self.fonts.clear()
+        self.cache.clear()
+        self.learned_pages.clear()
+        desc = f"تعديل فقرة ({len(lines_layout)} أسطر)"
+        self.history.append({"kind": "doc", "before": prev_bytes, "after": self.doc.tobytes(garbage=0, deflate=True), "desc": desc, "pages": [pno]})
+        self.redo_stack.clear()
+        self._recompute_touched()
+        overflow = (start_y + len(lines_layout) * lh) > (box_rect.y1 + dy + lh * 0.5)
+        return {"ok": True, "lines": len(lines_layout), "overflow": overflow}
+
     def _apply_step(self, step, forward=True):
         if step["kind"] == "stream":
             if forward:
@@ -1672,6 +1943,143 @@ class Editor:
         s = max(0.5, min(4.0, target / max(page.rect.width, 1)))
         return page.get_pixmap(matrix=fitz.Matrix(s, s)).tobytes("png")
 
+    def _group_lines_and_paragraphs(self, pno, words_obj, words_out, rot, pr):
+        """Group words on `pno` into visual column lines and multi-line paragraphs."""
+        if not words_obj:
+            return [], []
+        # Step 1: visual baseline bucketing + horizontal column gutter splitting
+        raw_rows = []
+        for idx, w in enumerate(words_obj):
+            r = w.rect * rot
+            ymid = (r.y0 + r.y1) / 2.0
+            efs = float(getattr(w.op, "eff_fs", w.op.fs) or r.height)
+            placed = False
+            for row in raw_rows:
+                if abs(row["ymid"] - ymid) <= 0.45 * max(row["efs"], efs):
+                    row["items"].append((idx, w, r, efs))
+                    placed = True
+                    break
+            if not placed:
+                raw_rows.append({"ymid": ymid, "efs": efs, "items": [(idx, w, r, efs)]})
+
+        lines = []
+        for row in sorted(raw_rows, key=lambda rw: rw["ymid"]):
+            items = sorted(row["items"], key=lambda it: it[2].x0)
+            chunks = [[items[0]]]
+            for it in items[1:]:
+                prev = chunks[-1][-1]
+                gap = it[2].x0 - prev[2].x1
+                gutter = max(0.75 * max(prev[3], it[3]), 9.0)
+                if gap > gutter:
+                    chunks.append([it])
+                else:
+                    chunks[-1].append(it)
+            for ch in chunks:
+                is_rtl = any(ARABIC.search(it[1].text) for it in ch)
+                ordered = list(reversed(ch)) if is_rtl else ch
+                u = fitz.Rect(ch[0][2])
+                for it in ch[1:]:
+                    u |= it[2]
+                avg_fs = round(sum(it[3] for it in ch) / len(ch), 1)
+                font_counts = Counter(words_out[it[0]]["font_idx"] for it in ch)
+                dom_font = font_counts.most_common(1)[0][0]
+                gaps = [ch[k][2].x0 - ch[k - 1][2].x1 for k in range(1, len(ch)) if ch[k][2].x0 > ch[k - 1][2].x1]
+                wgap = round(sorted(gaps)[len(gaps) // 2], 2) if gaps else round(avg_fs * 0.16, 2)
+                lines.append({
+                    "id": len(lines),
+                    "word_ids": [it[0] for it in ordered],
+                    "text": " ".join(it[1].text for it in ordered),
+                    "box": [(u.x0 - pr.x0) / pr.width, (u.y0 - pr.y0) / pr.height, (u.x1 - pr.x0) / pr.width, (u.y1 - pr.y0) / pr.height],
+                    "rect_pts": [round(u.x0, 2), round(u.y0, 2), round(u.x1, 2), round(u.y1, 2)],
+                    "ymid": round((u.y0 + u.y1) / 2.0, 2),
+                    "baseline": round(u.y1 - u.height * 0.22, 2),
+                    "fs": avg_fs,
+                    "word_gap": wgap,
+                    "font_idx": dom_font,
+                    "is_rtl": is_rtl,
+                })
+
+        # Step 2: group contiguous same-column lines top-to-bottom into paragraphs
+        used = [False] * len(lines)
+        paragraphs = []
+        # Process column-wise top-to-bottom: pick top-most unused line, greedily extend downward
+        order = sorted(range(len(lines)), key=lambda i: (lines[i]["rect_pts"][1], -lines[i]["rect_pts"][2]))
+        for start_i in order:
+            if used[start_i]:
+                continue
+            used[start_i] = True
+            grp = [lines[start_i]]
+            col_w = grp[0]["rect_pts"][2] - grp[0]["rect_pts"][0]
+            while True:
+                prev = grp[-1]
+                px0, py0, px1, py1 = prev["rect_pts"]
+                pw = px1 - px0
+                col_w = max(col_w, pw)
+                # Stop paragraph if `prev` clearly ends early (short line / terminal punctuation).
+                ptxt = prev["text"].rstrip()
+                ends_punct = bool(ptxt) and ptxt[-1] in ".!؟:»)\""
+                if pw < 0.72 * col_w or (pw < 0.88 * col_w and (ends_punct or len(grp) >= 2)):
+                    break
+                best_j = None
+                best_dy = 1e9
+                for j, cand in enumerate(lines):
+                    if used[j] or cand["is_rtl"] != prev["is_rtl"]:
+                        continue
+                    cx0, cy0, cx1, cy1 = cand["rect_pts"]
+                    dy = cand["baseline"] - prev["baseline"]
+                    max_fs = max(prev["fs"], cand["fs"], 1.0)
+                    min_fs = max(min(prev["fs"], cand["fs"]), 1.0)
+                    if not (0.60 * min_fs <= dy <= 1.75 * max_fs):
+                        continue
+                    if abs(prev["fs"] - cand["fs"]) > max(1.8, 0.22 * min_fs):
+                        continue
+                    # Column alignment check: shared X overlap OR matching column edge margin.
+                    ov = min(px1, cx1) - max(px0, cx0)
+                    cw = cx1 - cx0
+                    edge_match = abs(px1 - cx1) <= 1.5 * max_fs if prev["is_rtl"] else abs(px0 - cx0) <= 1.5 * max_fs
+                    if ov < 0.35 * min(pw, cw) and not edge_match:
+                        continue
+                    # Ensure same weight tier (avoid swallowing subheadings into body text)
+                    prev_bold = any(k in words_obj[prev["word_ids"][0]].op.font.clean_name.lower() for k in ("bold", "black", "heavy", "75"))
+                    cand_bold = any(k in words_obj[cand["word_ids"][0]].op.font.clean_name.lower() for k in ("bold", "black", "heavy", "75"))
+                    if prev_bold != cand_bold:
+                        continue
+                    if dy < best_dy:
+                        best_dy = dy
+                        best_j = j
+                if best_j is None:
+                    break
+                used[best_j] = True
+                grp.append(lines[best_j])
+
+            u = fitz.Rect(*grp[0]["rect_pts"])
+            all_wids = []
+            for ln in grp:
+                u |= fitz.Rect(*ln["rect_pts"])
+                all_wids.extend(ln["word_ids"])
+            gaps_y = [grp[k]["baseline"] - grp[k - 1]["baseline"] for k in range(1, len(grp))]
+            leading = round(sorted(gaps_y)[len(gaps_y) // 2], 1) if gaps_y else round(grp[0]["fs"] * 1.15, 1)
+            wgaps = [ln["word_gap"] for ln in grp]
+            wgap = round(sorted(wgaps)[len(wgaps) // 2], 2) if wgaps else 2.2
+            is_rtl = grp[0]["is_rtl"]
+            align = "justify" if len(grp) >= 2 else ("right" if is_rtl else "left")
+            paragraphs.append({
+                "id": len(paragraphs),
+                "line_ids": [ln["id"] for ln in grp],
+                "word_ids": all_wids,
+                "text": " ".join(ln["text"] for ln in grp),
+                "box": [(u.x0 - pr.x0) / pr.width, (u.y0 - pr.y0) / pr.height, (u.x1 - pr.x0) / pr.width, (u.y1 - pr.y0) / pr.height],
+                "rect_pts": [round(u.x0, 2), round(u.y0, 2), round(u.x1, 2), round(u.y1, 2)],
+                "fs": grp[0]["fs"],
+                "leading": leading,
+                "word_gap": wgap,
+                "align": align,
+                "font_idx": grp[0]["font_idx"],
+                "is_rtl": is_rtl,
+                "color": "#000000",
+            })
+        return lines, paragraphs
+
     def page_info(self, pno):
         page = self.doc[pno]
         rot, pr = page.rotation_matrix, page.rect
@@ -1691,10 +2099,12 @@ class Editor:
                     "embedded": fobj.embedded,
                     "editable": fobj.ok,
                     "why": fobj.why,
+                    "sys_match": match_system_font(fobj.clean_name),
                     "count": 0,
                 })
+        words_obj = self.words(pno)
         out = []
-        for i, w in enumerate(self.words(pno)):
+        for i, w in enumerate(words_obj):
             r = w.rect * rot
             fx = w.op.font.xref
             if fx not in font_index_by_xref:
@@ -1708,6 +2118,7 @@ class Editor:
                     "embedded": fobj.embedded,
                     "editable": fobj.ok,
                     "why": fobj.why,
+                    "sys_match": match_system_font(fobj.clean_name),
                     "count": 0,
                 })
             fidx = font_index_by_xref[fx]
@@ -1724,10 +2135,28 @@ class Editor:
                     (r.y1 - pr.y0) / pr.height,
                 ],
             })
+        lines, paragraphs = self._group_lines_and_paragraphs(pno, words_obj, out, rot, pr)
+        line_of_word = {}
+        para_of_word = {}
+        for ln in lines:
+            for wid in ln["word_ids"]:
+                line_of_word[wid] = ln["id"]
+        for pa in paragraphs:
+            for wid in pa["word_ids"]:
+                para_of_word[wid] = pa["id"]
+        for wdict in out:
+            wdict["line_id"] = line_of_word.get(wdict["id"], -1)
+            wdict["para_id"] = para_of_word.get(wdict["id"], -1)
+        sys_fonts = [{"id": f["id"], "name": f["name"], "bold": f["bold"]} for f in list_system_fonts()]
         return {
             "pages": len(self.doc),
+            "page_w": round(pr.width, 2),
+            "page_h": round(pr.height, 2),
             "words": out,
+            "lines": lines,
+            "paragraphs": paragraphs,
             "fonts": font_list,
+            "sys_fonts": sys_fonts,
             "name": self.name,
             "log": [{"desc": h["desc"], "page": h["pages"][0] if h.get("pages") else 0} for h in self.history],
             "can_redo": len(self.redo_stack) > 0,

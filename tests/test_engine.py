@@ -471,6 +471,49 @@ class EngineTests(unittest.TestCase):
         colA_after = [(w.text, round(w.rect.x0, 2), round(w.rect.x1, 2)) for w in ed2.words(0) if w.rect.x1 < 155]
         self.assertEqual(colA_before, colA_after)
 
+    def test_paragraph_grouping_and_photoshop_reflow(self):
+        # Verify multi-line Arabic paragraph grouping, system font listing, and Photoshop-style reflow
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=500)
+        page.insert_font(fontname="ar", fontfile=ARIAL)
+        f = fitz.Font(fontfile=ARIAL)
+        para_lines = [
+            "شهد افتتاح معرض ومؤتمر عُمان للبترول والطاقة",
+            "الذي انطلقت أعماله أمس بمركز عُمان للمؤتمرات.",
+        ]
+        for idx, ln in enumerate(para_lines):
+            vis = "".join(g for g, _ in engine.visual_order(engine.shape(ln), lambda u: u[1]))
+            page.insert_text((500 - f.text_length(vis, fontsize=13), 100 + idx * 18), vis, fontname="ar", fontsize=13)
+
+        ed = engine.Editor(doc.tobytes())
+        info = ed.page_info(0)
+        self.assertTrue(info["sys_fonts"])
+        self.assertEqual(len(info["paragraphs"]), 1)
+        p0 = info["paragraphs"][0]
+        self.assertEqual(len(p0["line_ids"]), 2)
+        fid = info["sys_fonts"][0]["id"]
+        res = ed.edit_paragraph(
+            0,
+            p0["word_ids"],
+            "تم تعديل الفقرة بالكامل مع ضبط التباعد ٢٠٢٦ بنجاح.",
+            font_id=fid,
+            font_size=12.0,
+            line_height=16.0,
+            word_spacing=3.5,
+            align="justify",
+            dx=-5.0,
+            dy=2.0,
+            dw=20.0,
+        )
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["lines"], 1)
+        self.assertEqual(ed.problems(), [])
+        ws_after = [w.text for w in ed.words(0)]
+        self.assertIn("تعديل", ws_after)
+        self.assertIn("٢٠٢٦", ws_after)
+        ed.undo()
+        self.assertIn("معرض", [w.text for w in ed.words(0)])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
