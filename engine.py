@@ -1,15 +1,24 @@
 """Delete or replace a word inside a PDF's own text-drawing commands.
 
-Only the one drawing command (Tj/TJ) that holds the word is rewritten; everything
-else in the file stays byte-for-byte as it was. Arabic is shaped (initial/medial/
-final forms, lam-alef) and laid out right-to-left before it is written.
+Only the targeted drawing command(s) (Tj/TJ) are rewritten; everything else in
+the file stays byte-for-byte as it was. Arabic is shaped (initial/medial/final
+forms, lam-alef with optional diacritics) and laid out right-to-left before it
+is written.
 """
+import io
+import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from itertools import groupby
+from pathlib import Path
 
 import pymupdf as fitz
+
+try:
+    from fontTools.ttLib import TTFont
+except ImportError:
+    TTFont = None
 
 
 class EditError(Exception):
@@ -148,10 +157,10 @@ def operations(buf):
             if tok in CONSTS:
                 cur.append(CONSTS[tok])
                 continue
-            if nest:  # stray keyword inside an array: keep it as a value
+            if nest:
                 cur.append(tok)
                 continue
-            if tok == "BI":  # inline image: skip its raw bytes
+            if tok == "BI":
                 while (t := token(buf, i)) and t[0] != "ID":
                     i = t[2]
                 m = EI.search(buf, (t[2] + 1) if t else i)
@@ -201,87 +210,233 @@ def num(v):
     return "0" if s in ("-0", "", "-") else s
 
 
-# ---------------------------------------------------------------- Arabic shaping
+# ---------------------------------------------------------------- Arabic shaping & BiDi
 FORMS, LIGS = {}, {}
+FORM_TO_BASE_KIND = {}
 for _cp in list(range(0xFE70, 0xFEFD)) + list(range(0xFB50, 0xFE00)):
     _d = unicodedata.decomposition(chr(_cp)).split()
     if len(_d) >= 2 and _d[0] in ("<isolated>", "<final>", "<initial>", "<medial>"):
+        _kind = _d[0][1:-1]
         _base = "".join(chr(int(x, 16)) for x in _d[1:])
-        (FORMS if len(_base) == 1 else LIGS).setdefault(_base, {}).setdefault(_d[0][1:-1], chr(_cp))
+        (FORMS if len(_base) == 1 else LIGS).setdefault(_base, {}).setdefault(_kind, chr(_cp))
+        if len(_base) == 1:
+            FORM_TO_BASE_KIND[chr(_cp)] = (_base, _kind)
+
 TATWEEL = "ـ"
+ZWNJ = "\u200c"
+ZWJ = "\u200d"
+BIDI_STRIP = dict.fromkeys(map(ord, "\u200e\u200f\ufeff\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"), None)
 ALEFS = "آأإا"
 ARABIC = re.compile("[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]")
-LTR = re.compile(r"[0-9A-Za-z٠-٩۰-۹]")
+ARABIC_LETTER = re.compile("[ء-يٱ-ۓە]")
+DIGITS = set("0123456789٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹")
+LTR_CHAR = re.compile(r"[0-9A-Za-z٠-٩۰-۹]")
+NUM_SEPS = set("./:,-٫٬")
 MIRROR = dict(zip("()[]{}<>«»", ")(][}{><»«"))
+
+# Presentation-form harakat & Shadda ligatures whose standard NFKC adds a bogus leading space or tatweel.
+TASHKEEL_NORM = {
+    "\ufc5e": "\u0651\u064c", "\ufc5f": "\u0651\u064d", "\ufc60": "\u0651\u064e",
+    "\ufc61": "\u0651\u064f", "\ufc62": "\u0651\u0650", "\ufc63": "\u0651\u0670",
+    "\ufcf2": "\u0651\u064e", "\ufcf3": "\u0651\u064f", "\ufcf4": "\u0651\u0650",
+    "\ufe70": "\u064b", "\ufe71": "\u064b", "\ufe72": "\u064c", "\ufe74": "\u064d",
+    "\ufe76": "\u064e", "\ufe77": "\u064e", "\ufe78": "\u064f", "\ufe79": "\u064f",
+    "\ufe7a": "\u0650", "\ufe7b": "\u0650", "\ufe7c": "\u0651", "\ufe7d": "\u0651",
+    "\ufe7e": "\u0652", "\ufe7f": "\u0652",
+    "\ufd3c": "\u0627\u064b", "\ufd3d": "\u0627\u064b",
+}
+TASHKEEL_EQUIV = {
+    "\u064b": ("\u064b", "\ufe70", "\ufe71"),
+    "\u064c": ("\u064c", "\ufe72"),
+    "\u064d": ("\u064d", "\ufe74"),
+    "\u064e": ("\u064e", "\ufe76", "\ufe77"),
+    "\u064f": ("\u064f", "\ufe78", "\ufe79"),
+    "\u0650": ("\u0650", "\ufe7a", "\ufe7b"),
+    "\u0651": ("\u0651", "\ufe7c", "\ufe7d"),
+    "\u0652": ("\u0652", "\ufe7e", "\ufe7f"),
+    "\u0653": ("\u0653",),
+    "\u0654": ("\u0654",),
+    "\u0655": ("\u0655",),
+    "\u0670": ("\u0670",),
+}
+SHADDA_LIGS = {
+    "\u064c": ("\ufc5e",),
+    "\u064d": ("\ufc5f",),
+    "\u064e": ("\ufcf2", "\ufc60"),
+    "\u064f": ("\ufcf3", "\ufc61"),
+    "\u0650": ("\ufcf4", "\ufc62"),
+    "\u0670": ("\ufc63",),
+}
+HARAKA_PRES = set(TASHKEEL_NORM) | set(TASHKEEL_EQUIV)
+
+
+def _normalize_arabic(s):
+    """Normalize Arabic presentation forms without injecting bogus NFKC spaces on tashkeel."""
+    if not s:
+        return ""
+    s = _strip_controls(s)
+    out = []
+    for ch in s:
+        if ch in TASHKEEL_NORM:
+            out.append(TASHKEEL_NORM[ch])
+        else:
+            out.append(unicodedata.normalize("NFKC", ch))
+    return "".join(out)
 
 
 def _joins_prev(c):
-    return c == TATWEEL or "final" in FORMS.get(c, {})
+    return c in (TATWEEL, ZWJ) or "final" in FORMS.get(c, {})
 
 
 def _joins_next(c):
-    return c == TATWEEL or "initial" in FORMS.get(c, {})
+    return c in (TATWEEL, ZWJ) or "initial" in FORMS.get(c, {})
 
 
 def _transparent(c):
-    return unicodedata.category(c) == "Mn"
+    return bool(c) and all(unicodedata.category(ch) == "Mn" or ch in HARAKA_PRES for ch in c)
+
+
+def _strip_controls(text):
+    return text.translate(BIDI_STRIP)
+
+
+def _canonical_marks(text):
+    """Strip directional controls while preserving logical mark sequences."""
+    return _strip_controls(text)
 
 
 def shape(text):
     """Logical Arabic text -> [(glyph char, base chars it stands for)] in logical order."""
+    text = _strip_controls(text)
     out, n, i = [], len(text), 0
 
     def neighbour(k, step):
         k += step
         while 0 <= k < n and _transparent(text[k]):
             k += step
-        return text[k] if 0 <= k < n else None
+        return (k, text[k]) if 0 <= k < n else (None, None)
 
     while i < n:
         c = text[i]
+        if c == ZWNJ:
+            i += 1
+            continue
         if c not in FORMS:
             out.append((c, c))
             i += 1
             continue
-        prev = neighbour(i, -1)
-        jp = prev is not None and _joins_next(prev) and _joins_prev(c)
-        if c == "ل" and i + 1 < n and text[i + 1] in ALEFS and c + text[i + 1] in LIGS:
-            lig = LIGS[c + text[i + 1]]
+        _, prev = neighbour(i, -1)
+        jp = prev is not None and prev != ZWNJ and _joins_next(prev) and _joins_prev(c)
+        nxt_idx, nxt = neighbour(i, 1)
+        if c == "ل" and nxt is not None and nxt in ALEFS and c + nxt in LIGS:
+            lig = LIGS[c + nxt]
             f = "final" if jp else "isolated"
             if f in lig:
-                out.append((lig[f], c + text[i + 1]))
-                i += 2
+                # Emit any harakat that sat on ل first, then ligature (harakat on ا follow naturally).
+                between = [text[m] for m in range(i + 1, nxt_idx) if _transparent(text[m])]
+                out.append((lig[f], c + nxt))
+                for mch in between:
+                    out.append((mch, mch))
+                i = nxt_idx + 1
                 continue
-        nxt = neighbour(i, 1)
-        jn = nxt is not None and _joins_next(c) and _joins_prev(nxt)
+        jn = nxt is not None and nxt != ZWNJ and _joins_next(c) and _joins_prev(nxt)
         f = ("isolated", "initial", "final", "medial")[jp * 2 + jn]
         out.append((FORMS[c].get(f) or FORMS[c].get("isolated") or c, c))
         i += 1
     return out
 
 
+def _ltr_mask(seq, base_of):
+    """Mark LTR runs including internal numeric/URL separators like 12.5 or 2026/12/11."""
+    chars = [base_of(u) for u in seq]
+    n = len(chars)
+    mask = [bool(LTR_CHAR.match(c)) for c in chars]
+    # Keep separators (., /, :, -, ,) between two LTR chars as LTR; also trailing % on a number.
+    for i, c in enumerate(chars):
+        if not mask[i] and c in NUM_SEPS:
+            if 0 < i < n - 1 and mask[i - 1] and mask[i + 1]:
+                mask[i] = True
+        elif not mask[i] and c in ("%", "٪") and i > 0 and mask[i - 1] and chars[i - 1] in DIGITS:
+            mask[i] = True
+    return mask
+
+
 def visual_order(seq, base_of):
     """Logical -> left-to-right drawing order for a right-to-left line (numbers/Latin stay LTR)."""
+    mask = _ltr_mask(seq, base_of)
     out = []
-    for ltr, grp in reversed([(k, list(g)) for k, g in groupby(seq, key=lambda u: bool(LTR.match(base_of(u))))]):
-        out += grp if ltr else grp[::-1]
+    for ltr, grp in reversed([(k, list(g)) for k, g in groupby(zip(seq, mask), key=lambda p: p[1])]):
+        items = [p[0] for p in grp]
+        out += items if ltr else items[::-1]
     return out
+
+
+def _reverse_rtl_run(items):
+    """Reverse an RTL visual glyph sequence to logical order, preserving mark attachment."""
+    n = len(items)
+    if n <= 1:
+        return [MIRROR.get(u, u) for u in items]
+    # If marks follow their base letter in visual LTR order ([base, m1, m2]), the last item is a mark
+    # while the first is not (or a mark follows a non-mark immediately). Group base+marks as a cluster!
+    first_mark = _transparent(items[0])
+    last_mark = _transparent(items[-1])
+    if last_mark and not first_mark:
+        clusters = []
+        for u in items:
+            if _transparent(u) and clusters:
+                clusters[-1].append(u)
+            else:
+                clusters.append([MIRROR.get(u, u)])
+        out = []
+        for cl in reversed(clusters):
+            out.extend(cl)
+        return out
+    return [MIRROR.get(u, u) for u in items[::-1]]
+
+
+def to_logical(visual_unis):
+    """Glyphs as drawn (left to right) -> reading order."""
+    if not any(ARABIC.search(u) for u in visual_unis):
+        return visual_unis
+    mask = _ltr_mask(visual_unis, lambda u: u)
+    out = []
+    for ltr, grp in reversed([(k, list(g)) for k, g in groupby(zip(visual_unis, mask), key=lambda p: p[1])]):
+        items = [p[0] for p in grp]
+        out += items if ltr else _reverse_rtl_run(items)
+    return out
+
+
+def _normalize_search(s):
+    s = _normalize_arabic(s or "")
+    s = "".join(ch for ch in s if not _transparent(ch) and ch != TATWEEL)
+    s = s.translate(str.maketrans("أإآىة", "ااايه"))
+    return " ".join(s.lower().split())
 
 
 # ---------------------------------------------------------------- fonts
 class Font:
     def __init__(self, doc, xref):
+        self.doc = doc
         self.xref, self.ok, self.why = xref, True, ""
         self.widths, self.tu = {}, {}
         self.rev = defaultdict(Counter)       # unicode -> codes seen for it
         self.learned = defaultdict(Counter)   # presentation form -> codes (learned from the text itself)
         self.used = set()
+        self._gsub_checked = False
+        self._gsub_map = {}  # (base_char, kind) -> cid
         st = key(doc, xref, "Subtype")
+        self.subtype = str(st or "")
         self.name = str(key(doc, xref, "BaseFont") or "")
+        clean = re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), self.name)
+        self.clean_name = re.sub(r"^[A-Z]{6}\+", "", clean) or "(خط بدون اسم)"
+        self.encoding = ""
+        self.embedded = False
         fd = None
         if st == "Type0":
             self.nbytes = 2
-            if key(doc, xref, "Encoding") != "Identity-H":
+            enc = key(doc, xref, "Encoding")
+            self.encoding = str(enc or "")
+            if enc != "Identity-H":
                 self.ok, self.why = False, "ترميز الخط غير مدعوم"
             desc = deref(doc, (key(doc, xref, "DescendantFonts") or [{}])[0]) or {}
             self.dw = deref(doc, desc.get("DW")) or 1000
@@ -306,10 +461,12 @@ class Font:
             for k, v in enumerate(key(doc, xref, "Widths") or []):
                 self.widths[fc + k] = deref(doc, v)
             fd = key(doc, xref, "FontDescriptor")
-            self.dw = (fd or {}).get("MissingWidth", 0)
+            self.dw = (fd or {}).get("MissingWidth", 0) or (500 if not self.widths else 0)
             enc = key(doc, xref, "Encoding")
+            self.encoding = str(enc or "")
             self.codec = "cp1252" if enc == "WinAnsiEncoding" else "latin1"
         fd = fd or {}
+        self.embedded = any(k in fd for k in ("FontFile", "FontFile2", "FontFile3"))
         self.ascent = (fd.get("Ascent") or 800) / 1000
         self.descent = (fd.get("Descent") or -200) / 1000
         if self.ascent - self.descent < 0.5:
@@ -317,7 +474,7 @@ class Font:
         typ, val = doc.xref_get_key(xref, "ToUnicode")
         if typ == "xref":
             self.tu = parse_cmap(doc.xref_stream(int(val.split()[0])) or b"")
-            if self.nbytes == 2:  # in a Type0 subset the ToUnicode table lists exactly the glyphs present
+            if self.nbytes == 2:
                 for c, u in self.tu.items():
                     self.rev[u][c] += 0
 
@@ -341,18 +498,117 @@ class Font:
             self.rev[self.unicode(code)][code] += 1
 
     def space_code(self):
-        for u in (" ", " "):
+        for u in (" ", "\u00a0"):
             if self.rev.get(u):
                 return self.rev[u].most_common(1)[0][0]
         return None
 
+    def _is_contextual_char(self, base):
+        """True if this font uses multiple positional glyphs for Arabic letters."""
+        if len(self.rev.get(base, {})) > 1:
+            return True
+        if base in FORMS:
+            return any(k in self.learned for k in FORMS[base].values()) or any(
+                k in self.learned for forms in FORMS.values() for k in forms.values()
+            )
+        return False
+
+    def _inspect_embedded_forms(self):
+        """Lazy GSUB / embedded-cmap disambiguation for unlearned positional forms."""
+        if self._gsub_checked:
+            return
+        self._gsub_checked = True
+        if self.nbytes != 2 or not self.doc:
+            return
+        try:
+            _, ext, _, buf = self.doc.extract_font(self.xref)
+            if not buf:
+                return
+            # Build CID -> GID mapping from DescendantFonts CIDToGIDMap.
+            desc = deref(self.doc, (key(self.doc, self.xref, "DescendantFonts") or [{}])[0]) or {}
+            ctg = desc.get("CIDToGIDMap")
+            gid_of_cid = None
+            if isinstance(ctg, Ref):
+                raw = self.doc.xref_stream(ctg[0]) or b""
+                gid_of_cid = lambda cid: int.from_bytes(raw[cid * 2:cid * 2 + 2], "big") if cid * 2 + 2 <= len(raw) else None
+            else:
+                gid_of_cid = lambda cid: cid  # /Identity or omitted defaults to Identity
+
+            # Fast check via pymupdf.Font (always bundled, handles embedded cmaps cleanly).
+            mfont = fitz.Font(fontbuffer=buf)
+            cid_by_gid = defaultdict(list)
+            for u, cnt in self.rev.items():
+                if len(u) == 1 and u in FORMS:
+                    for cid in cnt:
+                        g = gid_of_cid(cid)
+                        if g is not None:
+                            cid_by_gid[g].append((cid, u))
+
+            for base in list({u for u in self.rev if len(u) == 1 and u in FORMS}):
+                for kind, form_ch in FORMS[base].items():
+                    if self.learned.get(form_ch) or self.rev.get(form_ch):
+                        continue
+                    gid = mfont.has_glyph(ord(form_ch))
+                    if gid and gid in cid_by_gid:
+                        for cid, u in cid_by_gid[gid]:
+                            if u == base:
+                                self._gsub_map[(base, kind)] = cid
+                                break
+
+            if TTFont is not None and ext in ("ttf", "otf"):
+                tt = TTFont(io.BytesIO(buf), lazy=True)
+                gorder = tt.getGlyphOrder()
+                gid_by_name = {gn: idx for idx, gn in enumerate(gorder)}
+                cmap = tt.getBestCmap() or {}
+                if "GSUB" in tt:
+                    gsub = tt["GSUB"].table
+                    tag_lookups = defaultdict(list)
+                    if gsub.FeatureList:
+                        for fr in gsub.FeatureList.FeatureRecord:
+                            if fr.FeatureTag in ("isol", "fina", "init", "medi"):
+                                tag_lookups[fr.FeatureTag].extend(fr.Feature.LookupListIndex)
+                    for base in list({u for u in self.rev if len(u) == 1 and u in FORMS}):
+                        b_gn = cmap.get(ord(base))
+                        if not b_gn:
+                            continue
+                        for tag, kind in (("isol", "isolated"), ("fina", "final"), ("init", "initial"), ("medi", "medial")):
+                            if (base, kind) in self._gsub_map:
+                                continue
+                            for li in tag_lookups.get(tag, ()):
+                                lp = gsub.LookupList.Lookup[li]
+                                for st in lp.SubTable:
+                                    sub = getattr(st, "ExtSubTable", st)
+                                    mapping = getattr(sub, "mapping", None)
+                                    if mapping and b_gn in mapping:
+                                        out_gid = gid_by_name.get(mapping[b_gn])
+                                        if out_gid and out_gid in cid_by_gid:
+                                            for cid, u in cid_by_gid[out_gid]:
+                                                if u == base:
+                                                    self._gsub_map[(base, kind)] = cid
+                                                    break
+        except Exception:
+            pass
+
     def code_for(self, glyph, base):
         if glyph == " ":
             return self.space_code()
+        if glyph in TASHKEEL_EQUIV:
+            for alt in TASHKEEL_EQUIV[glyph]:
+                for table in (self.rev, self.learned):
+                    if table.get(alt):
+                        return table[alt].most_common(1)[0][0]
+            return None
         for table, k in ((self.rev, glyph), (self.learned, glyph)):
             if table.get(k):
                 return table[k].most_common(1)[0][0]
-        if glyph == base or glyph == FORMS.get(base, {}).get("isolated"):
+        # Recover unlearned positional forms from embedded font GSUB / cmap if available.
+        bk = FORM_TO_BASE_KIND.get(glyph)
+        if bk is not None:
+            self._inspect_embedded_forms()
+            if bk in self._gsub_map:
+                return self._gsub_map[bk]
+        # Never substitute a mixed base bucket (e.g. initial مـ) when the font uses positional forms!
+        if glyph == base or (glyph == FORMS.get(base, {}).get("isolated") and not self._is_contextual_char(base)):
             if self.rev.get(base):
                 return self.rev[base].most_common(1)[0][0]
         return None
@@ -377,17 +633,19 @@ def parse_cmap(data):
                 h = rest[1:-1]
                 base = int(h, 16) if h else 0
                 for k in range(hi - lo + 1):
-                    m[lo + k] = (base + k).to_bytes(max(len(h) // 2, 2), "big").decode("utf-16-be", "replace")
+                    cp = base + k
+                    if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                        m[lo + k] = chr(cp)
     return m
 
 
 # ---------------------------------------------------------------- text interpretation
 class TextOp:
-    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "tc", "tw", "th", "items")
+    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "tc", "tw", "th", "items", "baseline_y", "is_rtl")
 
 
 class Word:
-    __slots__ = ("op", "lo", "hi", "text", "rect")
+    __slots__ = ("op", "lo", "hi", "segs", "text", "rect")
 
 
 def is_space(op, it):
@@ -406,28 +664,52 @@ def units(op, items):
     return u
 
 
-def to_logical(visual_unis):
-    """Glyphs as drawn (left to right) -> reading order."""
-    if not any(ARABIC.search(u) for u in visual_unis):
-        return visual_unis
-    out = []
-    for ltr, grp in reversed([(k, list(g)) for k, g in groupby(visual_unis, key=lambda u: bool(LTR.match(u)))]):
-        out += grp if ltr else [MIRROR.get(u, u) for u in grp[::-1]]
-    return out
+def _op_scale_pts(op):
+    """Points per 1/1000 TJ unit for `op`."""
+    return (op.fs * op.th) / 1000.0 if op.fs else 0.0
+
+
+def _font_space_width(font):
+    sp = font.space_code()
+    if sp is None and font.nbytes == 1 and 32 in font.widths:
+        sp = 32
+    w = font.width(sp) if sp is not None else 0
+    return w if w > 0 else 250.0
+
+
+def _rect_gap_pts(r1, r2):
+    """Horizontal gap between two non-overlapping ink rects in unrotated space (negative if overlapping)."""
+    if r1.x1 <= r2.x0:
+        return r2.x0 - r1.x1
+    if r2.x1 <= r1.x0:
+        return r1.x0 - r2.x1
+    return -min(r1.x1 - r2.x0, r2.x1 - r1.x0)
+
+
+def _find_system_arabic_font():
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    for name in ("arial.ttf", "tahoma.ttf", "segoeui.ttf", "times.ttf", "calibri.ttf"):
+        p = win_fonts / name
+        if p.exists():
+            return str(p)
+    return None
 
 
 class Editor:
     def __init__(self, data, name="file.pdf"):
         self.name = name
+        self._initial_data = data
         self.doc = fitz.open("pdf", data)
         self.orig = fitz.open("pdf", data)
         if self.doc.needs_pass:
             raise EditError("الملف محمي بكلمة سر")
         self.fonts, self.bufs, self.cache = {}, {}, {}
-        self.history = []  # (src, old buffer, description)
+        self.learned_pages = set()
+        self.history = []      # list of atomic step dicts
+        self.redo_stack = []   # list of atomic step dicts
         self.touched = set()
-        for p in range(len(self.doc)):
-            self._learn(p)
+        self._page_sources_cache = {}
+        self.learn_page(0)
 
     # -- sources: a page's content (all its streams joined) or a form xobject
     def _src_xrefs(self, src):
@@ -450,13 +732,26 @@ class Editor:
         if xref not in self.fonts:
             try:
                 self.fonts[xref] = Font(self.doc, xref)
-            except Exception as e:  # unreadable font: show nothing editable for it
+            except Exception as e:
                 f = Font.__new__(Font)
+                f.doc = self.doc
+                f.xref = xref
                 f.ok, f.why, f.nbytes, f.widths, f.dw, f.tu = False, str(e), 1, {}, 0, {}
                 f.ascent, f.descent, f.codec = 0.8, -0.2, "latin1"
                 f.rev, f.learned, f.used, f.name = defaultdict(Counter), defaultdict(Counter), set(), ""
+                f.subtype, f.clean_name, f.encoding, f.embedded = "", "(خط غير معروف)", "", False
+                f._gsub_checked, f._gsub_map = True, {}
                 self.fonts[xref] = f
         return self.fonts[xref]
+
+    def learn_page(self, pno):
+        if pno not in self.learned_pages and 0 <= pno < len(self.doc):
+            self.learned_pages.add(pno)
+            self._learn(pno)
+
+    def ensure_all_learned(self):
+        for p in range(len(self.doc)):
+            self.learn_page(p)
 
     # -- run the drawing commands and record where every glyph lands
     def ops(self, pno):
@@ -469,12 +764,14 @@ class Editor:
         for x in page.get_xobjects():
             forms[x[2]][x[1]] = x[0]
         out = []
+        used_srcs = {("p", pno)}
         to_page = page.transformation_matrix
-        self._run(("p", pno), fitz.Matrix(1, 0, 0, 1, 0, 0), fonts, forms, 0, to_page, out, 0)
+        self._run(("p", pno), fitz.Matrix(1, 0, 0, 1, 0, 0), fonts, forms, 0, to_page, out, used_srcs, 0)
+        self._page_sources_cache[pno] = used_srcs
         self.cache[("ops", pno)] = out
         return out
 
-    def _run(self, src, ctm, fonts, forms, owner, to_page, out, depth):
+    def _run(self, src, ctm, fonts, forms, owner, to_page, out, used_srcs, depth):
         if depth > 8:
             return
         fnames = {**fonts[0], **fonts[owner]}
@@ -513,9 +810,10 @@ class Editor:
                     tm = self._show(src, op, a, s, e, gs, tm, to_page, out)
                 elif op == "Do" and a and a[0] in forms[owner]:
                     fx = forms[owner][a[0]]
+                    used_srcs.add(("x", fx))
                     m = key(self.doc, fx, "Matrix")
                     fm = fitz.Matrix(*m) if isinstance(m, list) and len(m) == 6 else fitz.Matrix(1, 0, 0, 1, 0, 0)
-                    self._run(("x", fx), fm * gs["ctm"], fonts, forms, fx, to_page, out, depth + 1)
+                    self._run(("x", fx), fm * gs["ctm"], fonts, forms, fx, to_page, out, used_srcs, depth + 1)
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
 
@@ -528,6 +826,9 @@ class Editor:
         t.src, t.start, t.end, t.kind = src, s, e, kind
         t.args = a[:2] if kind == '"' else []
         t.font, t.fs, t.tc, t.tw, t.th, t.items = font, fs, gs["tc"], gs["tw"], th, []
+        base_pt = fitz.Point(0, 0) * (tm * gs["ctm"] * to_page)
+        t.baseline_y = base_pt.y
+        has_arabic = False
         for el in arr:
             if isinstance(el, (int, float)):
                 t.items.append(["k", el])
@@ -535,164 +836,794 @@ class Editor:
             elif isinstance(el, bytes) and font is not None:
                 for code in font.codes(el):
                     w0 = font.width(code) / 1000
+                    u = font.unicode(code)
+                    is_mark = bool(u) and all(_transparent(ch) for ch in u)
+                    rw = max(w0, 0.05) if (is_mark or ARABIC.search(u)) else w0
                     trm = fitz.Matrix(fs * th, 0, 0, fs, 0, gs["rise"]) * tm * gs["ctm"] * to_page
-                    rect = fitz.Rect(0, font.descent, w0, font.ascent).transform(trm)
-                    t.items.append(["g", code, font.unicode(code), rect])
+                    rect = fitz.Rect(0, font.descent, rw, font.ascent).transform(trm)
+                    if ARABIC.search(u):
+                        has_arabic = True
+                    t.items.append(["g", code, u, rect])
                     extra = gs["tc"] + (gs["tw"] if font.nbytes == 1 and code == 32 else 0)
                     tm = fitz.Matrix(1, 0, 0, 1, (w0 * fs + extra) * th, 0) * tm
+        t.is_rtl = has_arabic
         if font is not None and font.ok and fs:
             out.append(t)
         return tm
 
+    def _is_kern_word_break(self, op, items, k_idx, sw):
+        kv = items[k_idx][1]
+        if -kv <= max(260.0, 0.55 * sw):
+            return False
+        # Find nearest previous and next non-space glyphs in this op to check true visual gap.
+        prev_g = next((items[j] for j in range(k_idx - 1, -1, -1) if items[j][0] == "g"), None)
+        next_g = next((items[j] for j in range(k_idx + 1, len(items)) if items[j][0] == "g"), None)
+        if prev_g and next_g:
+            if is_space(op, prev_g) or is_space(op, next_g):
+                return True
+            gap_pts = _rect_gap_pts(prev_g[3], next_g[3])
+            eff_fs = max(op.fs * abs(op.th), 1.0)
+            # Inside Arabic cursive words, kerns align adjacent touching glyphs (gap < 0.12*fs).
+            if gap_pts < 0.12 * eff_fs and -kv < max(550.0, 1.3 * sw):
+                return False
+        return True
+
     # -- words
     def words(self, pno):
+        self.learn_page(pno)
         if ("words", pno) in self.cache:
             return self.cache[("words", pno)]
-        words, visible = [], self.doc[pno].rect * self.doc[pno].derotation_matrix  # text outside the page (e.g. the other half of a spread) is skipped
-        for op in self.ops(pno):
+        frags = []
+        visible = self.doc[pno].rect * self.doc[pno].derotation_matrix
+        for op_idx, op in enumerate(self.ops(pno)):
+            sw = _font_space_width(op.font)
             run = []
-            for i, it in enumerate(op.items + [["k", 1e9]]):
-                brk = (it[0] == "k" and -it[1] > 250) or (it[0] == "g" and is_space(op, it)) or i == len(op.items)
+            items_ext = op.items + [["k", 1e9]]
+            for i, it in enumerate(items_ext):
+                if i == len(op.items):
+                    brk = True
+                elif it[0] == "g" and is_space(op, it):
+                    brk = True
+                elif it[0] == "k":
+                    brk = self._is_kern_word_break(op, op.items, i, sw)
+                else:
+                    brk = False
                 if it[0] == "g" and not brk:
                     run.append(i)
                 elif brk and run:
-                    w = Word()
-                    w.op, w.lo, w.hi = op, run[0], run[-1]
-                    w.text = unicodedata.normalize("NFKC", "".join(to_logical([op.items[j][2] for j in run])))
-                    w.rect = fitz.Rect(op.items[run[0]][3])
+                    rect = fitz.Rect(op.items[run[0]][3])
                     for j in run:
-                        w.rect |= op.items[j][3]
-                    if w.text.strip() and not w.rect.is_empty and w.rect.intersects(visible):
-                        words.append(w)
+                        rect |= op.items[j][3]
+                    if not rect.is_empty and rect.intersects(visible):
+                        # Track whether a fragment has leading/trailing whitespace or large kern break
+                        has_left_sep = run[0] > 0 and (
+                            is_space(op, op.items[run[0] - 1])
+                            or (op.items[run[0] - 1][0] == "k" and self._is_kern_word_break(op, op.items, run[0] - 1, sw))
+                        )
+                        has_right_sep = run[-1] + 1 < len(op.items) and (
+                            is_space(op, op.items[run[-1] + 1])
+                            or (op.items[run[-1] + 1][0] == "k" and self._is_kern_word_break(op, op.items, run[-1] + 1, sw))
+                        )
+                        frags.append((op_idx, op, run[0], run[-1], rect, has_left_sep, has_right_sep))
                     run = []
+
+        # Merge word fragments split across consecutive TextOps on the same baseline with zero gap.
+        merged_groups = self._merge_adjacent_fragments(frags)
+        words = []
+        for grp in merged_groups:
+            segs = [(f[1], f[2], f[3]) for f in grp]
+            visual_unis = []
+            rect = fitz.Rect(grp[0][4])
+            # Order segments left-to-right geometrically to read visual glyph sequence accurately.
+            for _, op, lo, hi, r, _, _ in sorted(grp, key=lambda f: f[4].x0):
+                rect |= r
+                for it in op.items[lo:hi + 1]:
+                    if it[0] == "g":
+                        visual_unis.append(it[2])
+            txt = _normalize_arabic("".join(to_logical(visual_unis)))
+            if not txt.strip() or all(_transparent(ch) for ch in txt):
+                continue
+            w = Word()
+            w.segs = segs
+            # Pick largest glyph segment as primary op/lo/hi for compatibility with single-op checks.
+            main = max(segs, key=lambda s: sum(1 for it in s[0].items[s[1]:s[2] + 1] if it[0] == "g"))
+            w.op, w.lo, w.hi = main[0], main[1], main[2]
+            w.text = txt
+            w.rect = rect
+            words.append(w)
+
         self.cache[("words", pno)] = words
         return words
 
+    def _merge_adjacent_fragments(self, frags):
+        if len(frags) <= 1:
+            return [[f] for f in frags]
+        # Only merge fragments that live on the same visual line, have different ops, and touch horizontally.
+        groups = []
+        used = [False] * len(frags)
+        # Index by approximate y band while preserving original order preference
+        for idx, f in enumerate(frags):
+            if used[idx]:
+                continue
+            used[idx] = True
+            cur = [f]
+            changed = True
+            while changed:
+                changed = False
+                cur_rect = fitz.Rect(cur[0][4])
+                for item in cur[1:]:
+                    cur_rect |= item[4]
+                cur_h = max(cur_rect.height, 1.0)
+                cur_ymid = (cur_rect.y0 + cur_rect.y1) / 2.0
+                cur_left_sep = min(cur, key=lambda x: x[4].x0)[5]
+                cur_right_sep = max(cur, key=lambda x: x[4].x1)[6]
+                for j, cand in enumerate(frags):
+                    if used[j]:
+                        continue
+                    # Do not merge two separate fragments from the exact same TextOp (those were separated cleanly).
+                    if any(cand[1] is c[1] for c in cur):
+                        continue
+                    cr = cand[4]
+                    c_h = max(cr.height, 1.0)
+                    c_ymid = (cr.y0 + cr.y1) / 2.0
+                    if abs(c_ymid - cur_ymid) > 0.35 * max(cur_h, c_h):
+                        continue
+                    if max(cur_h, c_h) > 1.8 * min(cur_h, c_h):
+                        continue
+                    gap = _rect_gap_pts(cur_rect, cr)
+                    eff_h = min(cur_h, c_h)
+                    overlap = min(cur_rect.x1, cr.x1) - max(cur_rect.x0, cr.x0)
+                    min_w = max(min(cur_rect.width, cr.width), 1.0)
+                    # Do not merge stacked/shadow duplicates (>20% horizontal overlap) or identical repeating labels.
+                    if overlap > 0.20 * min_w:
+                        continue
+                    # Touching/overlapping fragments with no explicit space separating either edge.
+                    if gap <= max(0.06 * eff_h, 0.5):
+                        if cr.x1 <= cur_rect.x0 + 1.0 and (cand[6] or cur_left_sep):
+                            continue
+                        if cur_rect.x1 <= cr.x0 + 1.0 and (cand[5] or cur_right_sep):
+                            continue
+                        cur.append(cand)
+                        used[j] = True
+                        changed = True
+                        break
+            groups.append(cur)
+        return groups
+
     def _learn(self, pno):
-        """Record which glyph code the font uses for each letter shape, from the text already there."""
-        for w in self.words(pno):
-            op = w.op
-            glyphs = [it for it in op.items[w.lo:w.hi + 1] if it[0] == "g"]
-            for it in glyphs:
-                op.font.see(it[1])
-            if not any(ARABIC.search(it[2]) for it in glyphs):
-                continue
-            logical = [(it[1], unicodedata.normalize("NFKC", it[2])) for it in glyphs[::-1]]
-            if any(LTR.match(b) for _, b in logical):
-                continue
-            units_ = shape("".join(b for _, b in logical))
-            if len(units_) != len(logical):
-                continue
-            for (code, b), (g, ub) in zip(logical, units_):
-                if b != ub:
-                    break
-                op.font.learned[g][code] += 1
-        for op in self.ops(pno):  # spaces and other glyphs outside words
+        """Record which glyph code the font uses for each letter shape, from existing text."""
+        # Record all seen codes in ops first
+        for op in self.ops(pno):
             for it in op.items:
                 if it[0] == "g":
                     op.font.see(it[1])
+        for w in self.words(pno):
+            # Walk glyphs across ALL segments of `w` in visual left-to-right order so split Arabic words
+            # teach exact medial/final forms instead of treating split boundaries as word ends.
+            segs_sorted = sorted(
+                w.segs,
+                key=lambda s: min((it[3].x0 for it in s[0].items[s[1]:s[2] + 1] if it[0] == "g"), default=0.0),
+            )
+            seg_glyphs = [
+                (seg_op.font, it[1], _normalize_arabic(it[2]))
+                for seg_op, slo, shi in segs_sorted
+                for it in seg_op.items[slo:shi + 1]
+                if it[0] == "g"
+            ]
+            if not any(ARABIC.search(ch) for _, _, ch in seg_glyphs):
+                continue
+            # Preserve mark attachment when PDF emits [base, mark] vs [mark, base] in visual LTR order.
+            n_g = len(seg_glyphs)
+            first_m = bool(seg_glyphs[0][2]) and all(_transparent(c) for c in seg_glyphs[0][2])
+            last_m = bool(seg_glyphs[-1][2]) and all(_transparent(c) for c in seg_glyphs[-1][2])
+            if n_g > 1 and last_m and not first_m:
+                clusters = []
+                for g_item in seg_glyphs:
+                    if g_item[2] and all(_transparent(c) for c in g_item[2]) and clusters:
+                        clusters[-1].append(g_item)
+                    else:
+                        clusters.append([g_item])
+                logical_all = [x for cl in reversed(clusters) for x in cl]
+            else:
+                logical_all = list(reversed(seg_glyphs))
+            run = []
+            prev_unknown = False
+            for item in logical_all + [(None, None, "")]:
+                ch = item[2]
+                if ch and "\ufffd" in ch:
+                    # Unknown glyph makes adjacent joining context ambiguous; skip contaminated run.
+                    run = []
+                    prev_unknown = True
+                    continue
+                if ch and not LTR_CHAR.match(ch) and (ARABIC.search(ch) or any(_transparent(x) for x in ch)):
+                    run.append(item)
+                else:
+                    if run and not prev_unknown:
+                        self._learn_arabic_run_multi(run)
+                    run = []
+                    prev_unknown = False
+
+    def _learn_arabic_run_multi(self, logical):
+        """Align a pure-Arabic logical [(font, code, text)] sequence with shape()."""
+        joined = "".join(b for _, _, b in logical)
+        units_ = shape(joined)
+        if len(units_) == len(logical):
+            for (font, code, b), (g, ub) in zip(logical, units_):
+                if b == ub and font is not None:
+                    font.learned[g][code] += 1
+            return
+        ui = 0
+        for font, code, b in logical:
+            if not b or ui >= len(units_):
+                break
+            g, ub = units_[ui]
+            if b == ub:
+                if font is not None:
+                    font.learned[g][code] += 1
+                ui += 1
+            elif len(b) > 1 and ui + len(b) <= len(units_) and "".join(u[1] for u in units_[ui:ui + len(b)]) == b:
+                ui += len(b)
+            else:
+                matched = False
+                for step in range(1, min(4, len(units_) - ui)):
+                    if units_[ui + step][1] == b:
+                        if font is not None:
+                            font.learned[units_[ui + step][0]][code] += 1
+                        ui += step + 1
+                        matched = True
+                        break
+                if not matched:
+                    break
 
     # -- editing
     def encode(self, font, text):
-        text = unicodedata.normalize("NFC", text)
+        text = _normalize_arabic(unicodedata.normalize("NFC", _strip_controls(text)))
         if ARABIC.search(text):
             seq = visual_order(shape(text), lambda u: u[1])
-            seq = [(MIRROR.get(g, g), MIRROR.get(b, b)) if not LTR.match(b) else (g, b) for g, b in seq]
+            seq = [(MIRROR.get(g, g), MIRROR.get(b, b)) if not LTR_CHAR.match(b) else (g, b) for g, b in seq]
         else:
             seq = [(c, c) for c in text]
         codes, missing = [], []
-        for g, b in seq:
+        i, n = 0, len(seq)
+        while i < n:
+            g, b = seq[i]
+            # Check visual Shadda+Haraka pair (in visual LTR order: haraka followed by shadda, or shadda followed by haraka)
+            if i + 1 < n:
+                g2, b2 = seq[i + 1]
+                lig_ch = None
+                if b == "\u0651" and b2 in SHADDA_LIGS:
+                    lig_ch = b2
+                elif b2 == "\u0651" and b in SHADDA_LIGS:
+                    lig_ch = b
+                if lig_ch is not None:
+                    # Only compress into ligature if either separate marks are missing OR ligature is natively present
+                    c_lig = None
+                    for cand in SHADDA_LIGS[lig_ch]:
+                        c_lig = font.code_for(cand, cand)
+                        if c_lig is not None:
+                            break
+                    c1, c2 = font.code_for(g, b), font.code_for(g2, b2)
+                    if c_lig is not None and (c1 is None or c2 is None):
+                        codes.append(["g", c_lig, g, None])
+                        i += 2
+                        continue
             c = font.code_for(g, b)
             if c is None:
-                missing.append(b)
+                missing.append(b if g == b else f"{b} ({unicodedata.name(g, g).split()[-1].lower()})")
             else:
                 codes.append(["g", c, g, None])
+            i += 1
         return codes, missing
 
-    def edit(self, pno, wid, new_text=None, spread=True):
+    def _line_ops(self, pno, w):
+        """Return contiguous same-column TextOps on the same visual baseline as `w`, sorted left-to-right."""
+        wy = w.op.baseline_y
+        tol = max(0.4 * w.op.fs, 2.0)
+        gutter = max(2.2 * w.op.fs, 20.0)
+        row = []
+        for op in self.ops(pno):
+            if abs(op.baseline_y - wy) <= tol:
+                rects = [it[3] for it in op.items if it[0] == "g"]
+                if not rects:
+                    continue
+                x0 = min(r.x0 for r in rects)
+                x1 = max(r.x1 for r in rects)
+                row.append((x0, x1, op))
+        row.sort(key=lambda t: t[0])
+        if not row:
+            return []
+        seg_ids = {id(s[0]) for s in w.segs}
+        anchors = [i for i, t in enumerate(row) if id(t[2]) in seg_ids]
+        if not anchors:
+            return [w.op]
+        lo_i, hi_i = anchors[0], anchors[-1]
+        while lo_i > 0 and (row[lo_i][0] - row[lo_i - 1][1]) <= gutter:
+            lo_i -= 1
+        while hi_i + 1 < len(row) and (row[hi_i + 1][0] - row[hi_i][1]) <= gutter:
+            hi_i += 1
+        return [t[2] for t in row[lo_i:hi_i + 1]]
+
+    def _spread_line_gaps(self, line_ops, op_items_map, delta_pts, primary_op):
+        """Spread `delta_pts` across ALL word gaps on the visual line (returns leftover_pts, note)."""
+        # Collect every adjustable gap across all ops on the line: (op, item_idx, is_space_glyph)
+        gap_locs = []
+        space_widths_pts = []
+        for op in line_ops:
+            items = op_items_map[id(op)]
+            ink = [i for i, it in enumerate(items) if it[0] == "g" and not is_space(op, it)]
+            if not ink:
+                continue
+            lo_ink, hi_ink = ink[0], ink[-1]
+            scale = _op_scale_pts(op)
+            if scale <= 0:
+                continue
+            sw_pts = _font_space_width(op.font) * scale
+            for i in range(lo_ink + 1, hi_ink):
+                it = items[i]
+                if is_space(op, it):
+                    gap_locs.append((op, i, True))
+                    space_widths_pts.append(op.font.width(it[1]) * scale)
+                elif it[0] == "k" and -it[1] > max(200.0, 0.45 * _font_space_width(op.font)):
+                    # Only count kern gap if adjacent to non-space glyphs (don't double-count glyph spaces)
+                    prev_g = items[i - 1][0] == "g" and not is_space(op, items[i - 1])
+                    next_g = i + 1 < len(items) and items[i + 1][0] == "g" and not is_space(op, items[i + 1])
+                    if prev_g and next_g:
+                        gap_locs.append((op, i, False))
+                        space_widths_pts.append(abs(it[1]) * scale)
+
+        if not gap_locs:
+            return delta_pts, ""
+
+        avg_sw = (sum(space_widths_pts) / len(space_widths_pts)) if space_widths_pts else (0.25 * primary_op.fs)
+        per_pts = delta_pts / len(gap_locs)
+        note = ""
+        # Cap gap expansion on deletion (`per_pts < 0`) so remaining words never have giant canyons.
+        leftover_pts = 0.0
+        if per_pts < 0 and abs(per_pts) > 1.15 * avg_sw:
+            capped_per = -1.15 * avg_sw
+            leftover_pts = delta_pts - capped_per * len(gap_locs)
+            per_pts = capped_per
+            note = "السطر قصير: تم توزيع أقصى مسافة طبيعية وسحب الباقي عشان ما تكبر المسافات."
+        elif per_pts > 0.6 * avg_sw:
+            note = "السطر صار مزحوم شوي. لو ما عجبك تراجع واكتب نص أقصر."
+
+        # Apply kerns in reverse index order per op so insertion indices stay valid.
+        by_op = defaultdict(list)
+        for op, idx, is_glyph in gap_locs:
+            by_op[id(op)].append((op, idx, is_glyph))
+        for lst in by_op.values():
+            op = lst[0][0]
+            scale = _op_scale_pts(op)
+            if scale <= 0:
+                continue
+            per_units = per_pts / scale
+            items = op_items_map[id(op)]
+            for _, idx, is_glyph in reversed(lst):
+                if is_glyph:
+                    items.insert(idx + 1, ["k", per_units])
+                else:
+                    items[idx][1] += per_units
+        return leftover_pts, note
+
+    def _source_shared_pages(self, src):
+        """Return sorted list of 1-based page numbers that use `src`."""
+        if src[0] == "p":
+            return [src[1] + 1]
+        pages = []
+        for p in range(len(self.doc)):
+            if p not in self._page_sources_cache:
+                self.ops(p)
+            if src in self._page_sources_cache.get(p, ()):
+                pages.append(p + 1)
+        return sorted(pages)
+
+    def _recompute_touched(self):
+        t = set()
+        for step in self.history:
+            t |= set(step.get("pages", ()))
+        self.touched = t
+
+    def edit(self, pno, wid, new_text=None, spread=True, mode=None):
+        """Delete or replace word `wid` on page `pno`.
+
+        `mode`: "spread" (justify across whole visual line), "close" (close gap cleanly),
+        or "keep" (leave remaining words in place). Defaults via `spread` flag for backwards compat.
+        """
+        if mode is None:
+            mode = "spread" if spread else "keep"
         words = self.words(pno)
         if not 0 <= wid < len(words):
             raise EditError("الكلمة مو موجودة، حدّث الصفحة")
         w = words[wid]
-        op = w.op
-        items = [list(it) for it in op.items]
-        lo, hi = w.lo, w.hi
+        line_ops = self._line_ops(pno, w)
+        op_items_map = {id(op): [list(it) for it in op.items] for op in line_ops}
+        for op, _, _ in w.segs:
+            if id(op) not in op_items_map:
+                op_items_map[id(op)] = [list(it) for it in op.items]
+
+        primary_op, plo, phi = w.op, w.lo, w.hi
+        primary_items = op_items_map[id(primary_op)]
+        if id(primary_op) not in {id(o) for o in line_ops}:
+            line_ops.append(primary_op)
+
+        # Compute old width across all segments of the word in page points.
+        old_pts = 0.0
+        seg_ranges = {}
+        for seg_op, slo, shi in w.segs:
+            sitems = op_items_map[id(seg_op)]
+            if new_text is None and seg_op is primary_op:
+                glyph_idx = [i for i, it in enumerate(sitems) if it[0] == "g"]
+                left = [i for i in glyph_idx if i < slo]
+                right = [i for i in glyph_idx if i > shi]
+                if left and is_space(seg_op, sitems[left[-1]]):
+                    slo = left[-1]
+                elif right and is_space(seg_op, sitems[right[0]]):
+                    shi = right[0]
+            old_pts += units(seg_op, sitems[slo:shi + 1]) * _op_scale_pts(seg_op)
+            seg_ranges[id(seg_op)] = (seg_op, slo, shi)
+
         if new_text is None:
-            glyph_idx = [i for i, it in enumerate(items) if it[0] == "g"]
-            left = [i for i in glyph_idx if i < lo]
-            right = [i for i in glyph_idx if i > hi]
-            if left and is_space(op, items[left[-1]]):
-                lo = left[-1]
-            elif right and is_space(op, items[right[0]]):
-                hi = right[0]
-            new = []
+            new_items = []
             desc = f"حذف «{w.text}»"
         else:
             new_text = new_text.strip()
             if not new_text:
                 raise EditError("اكتب النص الجديد")
-            new, missing = self.encode(op.font, new_text)
+            # Ensure all pages are learned if a needed glyph form hasn't been seen on this page yet.
+            new_items, missing = self.encode(primary_op.font, new_text)
+            if missing:
+                self.ensure_all_learned()
+                new_items, missing = self.encode(primary_op.font, new_text)
             if missing:
                 letters = "، ".join(dict.fromkeys(missing))
-                raise EditError(f"هذي الحروف مو موجودة في خط الملف: {letters}\nالخط داخل الملف فيه بس الحروف اللي انكتبت فيه، فما أقدر أرسمها.")
+                raise EditError(
+                    f"هذي الحروف مو موجودة في خط الملف: {letters}\n"
+                    "الخط داخل الملف فيه بس الحروف اللي انكتبت فيه، فما أقدر أرسمها بالخط الأصلي."
+                )
             desc = f"«{w.text}» ← «{new_text}»"
-        delta = units(op, new) - units(op, items[lo:hi + 1])  # kern total that keeps the line's width
-        items[lo:hi + 1] = new
+
+        new_pts = units(primary_op, new_items) * _op_scale_pts(primary_op)
+        delta_pts = new_pts - old_pts
+
+        # Apply replacements to every segment (primary gets new_items, secondary segments cleared).
+        # Order segments cleanly for multi-segment edits.
+        plo_final, phi_final = seg_ranges[id(primary_op)][1], seg_ranges[id(primary_op)][2]
+        for seg_id, (seg_op, slo, shi) in seg_ranges.items():
+            sitems = op_items_map[seg_id]
+            repl = new_items if seg_op is primary_op else []
+            sitems[slo:shi + 1] = repl
+
         note = ""
-        if abs(delta) > 0.01:
-            ink = [i for i, it in enumerate(items) if it[0] == "g" and not is_space(op, it)]
-            gaps = [i for i, it in enumerate(items) if is_space(op, it) and ink and ink[0] < i < ink[-1]] if spread else []
-            if gaps:
-                per = delta / len(gaps)
-                for g in reversed(gaps):
-                    items.insert(g + 1, ["k", per])
-                sp = op.font.space_code()
-                if sp is not None and per > 0.6 * op.font.width(sp):
-                    note = "السطر صار مزحوم شوي. لو ما عجبك تراجع واكتب نص أقصر."
-            else:
-                items.insert(lo, ["k", delta])
-        data = self.buf(op.src)
-        self.history.append((op.src, data, desc))
-        self._write(op.src, data[:op.start] + b" " + serialize(op, items) + b" " + data[op.end:])
-        self.touched.add(pno)
+        if abs(delta_pts) > 0.01:
+            if mode == "spread":
+                leftover_pts, spread_note = self._spread_line_gaps(line_ops, op_items_map, delta_pts, primary_op)
+                note = spread_note
+                if abs(leftover_pts) > 0.01:
+                    self._apply_edge_shift(line_ops, op_items_map, primary_op, plo_final, leftover_pts, pull_rtl=w.op.is_rtl)
+            elif mode == "close":
+                # Pull neighboring text neatly with 0 gap hole: keep RTL right margin or LTR left margin fixed.
+                self._apply_close_shift(line_ops, op_items_map, primary_op, plo_final, delta_pts, is_rtl=bool(ARABIC.search(w.text) or primary_op.is_rtl))
+            else:  # "keep"
+                scale = _op_scale_pts(primary_op)
+                if scale > 0:
+                    op_items_map[id(primary_op)].insert(plo_final, ["k", delta_pts / scale])
+
+        # Commit modified ops cleanly in reverse source-offset order so stream slices stay exact!
+        changes_by_src = defaultdict(list)
+        all_touched_ops = []
+        seen_ids = set()
+        for seg_op, _, _ in w.segs:
+            if id(seg_op) not in seen_ids:
+                seen_ids.add(id(seg_op))
+                all_touched_ops.append(seg_op)
+        for op in line_ops:
+            if id(op) not in seen_ids and op_items_map[id(op)] != op.items:
+                seen_ids.add(id(op))
+                all_touched_ops.append(op)
+
+        for op in all_touched_ops:
+            changes_by_src[op.src].append((op, op_items_map[id(op)]))
+
+        snapshot = []
+        affected_pages = {pno}
+        for src, op_list in changes_by_src.items():
+            old_buf = self.buf(src)
+            snapshot.append((src, old_buf))
+            affected_pages.update(p - 1 for p in self._source_shared_pages(src))
+            buf_new = old_buf
+            for op, new_it in sorted(op_list, key=lambda pair: pair[0].start, reverse=True):
+                buf_new = buf_new[:op.start] + b" " + serialize(op, new_it) + b" " + buf_new[op.end:]
+            self._write(src, buf_new)
+
+        if any(src[0] == "x" for src in changes_by_src):
+            shared = sorted({p for src in changes_by_src if src[0] == "x" for p in self._source_shared_pages(src)})
+            if len(shared) > 1:
+                note = (note + "\n" if note else "") + f"ملاحظة: هالنص مشترك ويظهر في صفحات: {', '.join(map(str, shared))}"
+
+        self.history.append({"kind": "stream", "writes": snapshot, "desc": desc, "pages": sorted(affected_pages)})
+        self.redo_stack.clear()
+        self._recompute_touched()
         return note
+
+    def _apply_close_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, is_rtl):
+        """Pull text on `line_ops` without leaving a gap hole: flush-right for RTL, flush-left for LTR."""
+        if not is_rtl:
+            # LTR: nothing to insert at `plo`; trailing text naturally pulls left to close the gap.
+            return
+        # RTL: shift text to the left of the deleted/edited word right by `delta_pts` so the
+        # right margin stays flush-right AND no giant gap remains at `plo`.
+        p_items = op_items_map[id(primary_op)]
+        has_left_ink = any(it[0] == "g" and not is_space(primary_op, it) for it in p_items[:plo])
+        if has_left_ink:
+            scale = _op_scale_pts(primary_op)
+            if scale > 0:
+                p_items.insert(0, ["k", delta_pts / scale])
+            return
+        # If the edited word was at the left edge of `primary_op`, shift the immediate left op in this column.
+        idx = next((i for i, op in enumerate(line_ops) if op is primary_op), 0)
+        target_op = line_ops[idx - 1] if idx > 0 else primary_op
+        scale = _op_scale_pts(target_op)
+        if scale > 0:
+            op_items_map[id(target_op)].insert(0, ["k", delta_pts / scale])
+
+    def _apply_edge_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, pull_rtl):
+        """Apply remaining offset cleanly at line edge (RTL) or word boundary."""
+        if pull_rtl:
+            first_op = line_ops[0] if line_ops else primary_op
+            scale = _op_scale_pts(first_op)
+            if scale > 0:
+                op_items_map[id(first_op)].insert(0, ["k", delta_pts / scale])
+        else:
+            scale = _op_scale_pts(primary_op)
+            if scale > 0:
+                op_items_map[id(primary_op)].insert(plo, ["k", delta_pts / scale])
+
+    def replace_with_fallback(self, pno, wid, new_text):
+        """Cover `wid`'s exact rect and redraw using a system Arabic font when subset lacks glyphs."""
+        words = self.words(pno)
+        if not 0 <= wid < len(words):
+            raise EditError("الكلمة مو موجودة، حدّث الصفحة")
+        w = words[wid]
+        new_text = _strip_controls((new_text or "").strip())
+        if not new_text:
+            raise EditError("اكتب النص الجديد")
+        font_path = _find_system_arabic_font()
+        if not font_path:
+            raise EditError("ما لقيت خط عربي في النظام للرسم البديل")
+
+        # Snapshot entire PDF bytes for clean undo/redo (since insert_font/redact modifies page dictionaries too)
+        prev_bytes = self.doc.tobytes(garbage=0, deflate=True)
+        page = self.doc[pno]
+        rect = w.rect * page.rotation_matrix
+        # Sample background color near top-left outside rect if possible, else white
+        bg = (1.0, 1.0, 1.0)
+        fg = (0.0, 0.0, 0.0)
+        try:
+            clip = fitz.Rect(rect) + (-2, -2, 2, 2)
+            pix = page.get_pixmap(clip=clip & page.rect, alpha=False)
+            if pix.width >= 4 and pix.height >= 4:
+                c = pix.pixel(0, 0)
+                bg = tuple(v / 255.0 for v in c[:3])
+                # Pick darkest pixel inside rect as ink color heuristic
+                dark = min((pix.pixel(x, y)[:3] for y in range(pix.height) for x in range(pix.width)), key=sum)
+                if sum(dark) < sum(c[:3]) - 60:
+                    fg = tuple(v / 255.0 for v in dark)
+        except Exception:
+            pass
+
+        # Remove underlying text glyphs in rect via redaction annotation without disturbing surrounding text
+        page.add_redact_annot(rect, fill=bg)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+        shaped_vis = "".join(g for g, _ in visual_order(shape(new_text), lambda u: u[1]))
+        fs = max(6.0, min(rect.height * 0.78, w.op.fs or rect.height * 0.78))
+        fname = "FallbackArabic"
+        page.insert_font(fontname=fname, fontfile=font_path)
+        baseline = fitz.Point(rect.x1 - fitz.Font(fontfile=font_path).text_length(shaped_vis, fontsize=fs), rect.y1 - rect.height * 0.22)
+        if not ARABIC.search(new_text):
+            baseline = fitz.Point(rect.x0, rect.y1 - rect.height * 0.22)
+        page.insert_text(baseline, shaped_vis, fontname=fname, fontsize=fs, color=fg)
+        self.bufs.clear()
+        self.fonts.clear()
+        self.cache.clear()
+        self.learned_pages.clear()
+        desc = f"«{w.text}» ← «{new_text}» (خط بديل)"
+        self.history.append({"kind": "doc", "before": prev_bytes, "after": self.doc.tobytes(garbage=0, deflate=True), "desc": desc, "pages": [pno]})
+        self.redo_stack.clear()
+        self._recompute_touched()
+        return "انرسمت الكلمة بخط بديل بدون تغيير باقي الصفحة."
+
+    def _apply_step(self, step, forward=True):
+        if step["kind"] == "stream":
+            if forward:
+                # Re-read target bytes stored during redo, or apply writes
+                for src, new_buf in step["redoes"]:
+                    self._write(src, new_buf)
+            else:
+                redoes = []
+                for src, old_buf in step["writes"]:
+                    redoes.append((src, self.buf(src)))
+                    self._write(src, old_buf)
+                step["redoes"] = redoes
+        else:
+            blob = step["after"] if forward else step["before"]
+            self.doc = fitz.open("pdf", blob)
+            self.bufs.clear()
+            self.fonts.clear()
+            self.cache.clear()
+            self.learned_pages.clear()
 
     def undo(self):
         if not self.history:
             raise EditError("ما فيه شي أتراجع عنه")
-        src, data, _ = self.history.pop()
-        self._write(src, data)
+        step = self.history.pop()
+        self._apply_step(step, forward=False)
+        self.redo_stack.append(step)
+        self._recompute_touched()
+        return step["pages"][0] if step.get("pages") else 0
+
+    def redo(self):
+        if not self.redo_stack:
+            raise EditError("ما فيه شي أعيده")
+        step = self.redo_stack.pop()
+        self._apply_step(step, forward=True)
+        self.history.append(step)
+        self._recompute_touched()
+        return step["pages"][0] if step.get("pages") else 0
+
+    # -- page & search tools
+    def search(self, query, pno=None):
+        nq = _normalize_search(query)
+        if not nq:
+            return []
+        tokens = nq.split()
+        pages = [pno] if pno is not None else range(len(self.doc))
+        hits = []
+        for p in pages:
+            ws = self.words(p)
+            norm_words = [_normalize_search(w.text) for w in ws]
+            if len(tokens) == 1:
+                for i, nw in enumerate(norm_words):
+                    if tokens[0] in nw:
+                        hits.append({"page": p, "id": i, "text": ws[i].text})
+            else:
+                for i in range(len(norm_words) - len(tokens) + 1):
+                    if all(tokens[k] in norm_words[i + k] for k in range(len(tokens))):
+                        hits.append({"page": p, "id": i, "text": " ".join(ws[i + k].text for k in range(len(tokens)))})
+        return hits
+
+    def rotate_page(self, pno, delta=90):
+        if not 0 <= pno < len(self.doc):
+            raise EditError("الصفحة غير موجودة")
+        prev_bytes = self.doc.tobytes(garbage=0, deflate=True)
+        page = self.doc[pno]
+        page.set_rotation((page.rotation + delta) % 360)
+        self.bufs.clear()
+        self.cache.clear()
+        self.history.append({
+            "kind": "doc",
+            "before": prev_bytes,
+            "after": self.doc.tobytes(garbage=0, deflate=True),
+            "desc": f"تدوير صفحة {pno + 1}",
+            "pages": [pno],
+        })
+        self.redo_stack.clear()
+        self._recompute_touched()
+
+    def delete_page(self, pno):
+        if len(self.doc) <= 1:
+            raise EditError("ما تقدر تحذف الصفحة الوحيدة في الملف")
+        if not 0 <= pno < len(self.doc):
+            raise EditError("الصفحة غير موجودة")
+        prev_bytes = self.doc.tobytes(garbage=0, deflate=True)
+        self.doc.delete_page(pno)
+        self.bufs.clear()
+        self.fonts.clear()
+        self.cache.clear()
+        self.learned_pages.clear()
+        self.history.append({
+            "kind": "doc",
+            "before": prev_bytes,
+            "after": self.doc.tobytes(garbage=0, deflate=True),
+            "desc": f"حذف صفحة {pno + 1}",
+            "pages": [min(pno, len(self.doc) - 1)],
+        })
+        self.redo_stack.clear()
+        self._recompute_touched()
 
     # -- output
-    def render(self, pno, original=False):
+    def render(self, pno, original=False, zoom=1.0):
         page = (self.orig if original else self.doc)[pno]
-        s = max(0.5, min(3.0, 2000 / max(page.rect.width, 1)))
+        if original and pno >= len(self.orig):
+            page = self.doc[pno]
+        target = min(3600, max(2000, int(2000 * max(1.0, float(zoom)))))
+        s = max(0.5, min(4.0, target / max(page.rect.width, 1)))
         return page.get_pixmap(matrix=fitz.Matrix(s, s)).tobytes("png")
 
     def page_info(self, pno):
         page = self.doc[pno]
         rot, pr = page.rotation_matrix, page.rect
+        font_list = []
+        font_index_by_xref = {}
+        # Seed page fonts from get_fonts() too (captures unreadable/Type3 fonts as well as active ones).
+        for gf in page.get_fonts(full=True):
+            fx = gf[0]
+            if fx not in font_index_by_xref:
+                fobj = self.font(fx)
+                font_index_by_xref[fx] = len(font_list)
+                font_list.append({
+                    "name": fobj.clean_name,
+                    "raw": fobj.name,
+                    "type": fobj.subtype or gf[2],
+                    "encoding": fobj.encoding or gf[5],
+                    "embedded": fobj.embedded,
+                    "editable": fobj.ok,
+                    "why": fobj.why,
+                    "count": 0,
+                })
         out = []
         for i, w in enumerate(self.words(pno)):
             r = w.rect * rot
-            out.append({"id": i, "text": w.text,
-                        "box": [r.x0 / pr.width, r.y0 / pr.height, r.x1 / pr.width, r.y1 / pr.height]})
-        return {"pages": len(self.doc), "words": out, "name": self.name,
-                "log": [h[2] for h in self.history], "ratio": pr.height / pr.width}
+            fx = w.op.font.xref
+            if fx not in font_index_by_xref:
+                fobj = w.op.font
+                font_index_by_xref[fx] = len(font_list)
+                font_list.append({
+                    "name": fobj.clean_name,
+                    "raw": fobj.name,
+                    "type": fobj.subtype,
+                    "encoding": fobj.encoding,
+                    "embedded": fobj.embedded,
+                    "editable": fobj.ok,
+                    "why": fobj.why,
+                    "count": 0,
+                })
+            fidx = font_index_by_xref[fx]
+            font_list[fidx]["count"] += 1
+            out.append({
+                "id": i,
+                "text": w.text,
+                "font_idx": fidx,
+                "fs": round(w.op.fs * abs(w.op.th), 1),
+                "box": [
+                    (r.x0 - pr.x0) / pr.width,
+                    (r.y0 - pr.y0) / pr.height,
+                    (r.x1 - pr.x0) / pr.width,
+                    (r.y1 - pr.y0) / pr.height,
+                ],
+            })
+        return {
+            "pages": len(self.doc),
+            "words": out,
+            "fonts": font_list,
+            "name": self.name,
+            "log": [{"desc": h["desc"], "page": h["pages"][0] if h.get("pages") else 0} for h in self.history],
+            "can_redo": len(self.redo_stack) > 0,
+            "ratio": pr.height / pr.width,
+        }
 
     def problems(self):
         """Things that would make a strict viewer (phones) drop text."""
         issues = []
-        for src in {h[0] for h in self.history}:
+        stream_srcs = {
+            src
+            for h in self.history
+            if h["kind"] == "stream"
+            for src, _ in h["writes"]
+        }
+        for src in stream_srcs:
             data, i = self.buf(src), 0
             while (t := token(data, i)):
                 tok, _, i = t
                 if isinstance(tok, Kw) and NUMLIKE.match(tok):
                     issues.append(f"رقم غير صالح: {tok}")
-        for p in self.touched:
+        for p in sorted(self.touched):
+            if p >= len(self.doc):
+                continue
             fitz.TOOLS.reset_mupdf_warnings()
-            self.orig[p].get_pixmap(matrix=fitz.Matrix(0.3, 0.3))
-            before = fitz.TOOLS.mupdf_warnings()
+            before = ""
+            if p < len(self.orig):
+                self.orig[p].get_pixmap(matrix=fitz.Matrix(0.3, 0.3))
+                before = fitz.TOOLS.mupdf_warnings()
             fitz.TOOLS.reset_mupdf_warnings()
             self.doc[p].get_pixmap(matrix=fitz.Matrix(0.3, 0.3))
             after = fitz.TOOLS.mupdf_warnings()

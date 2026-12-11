@@ -16,6 +16,8 @@
     --accent-soft: #f6e3e1;
     --mark: rgba(179, 38, 30, .14);
     --ok: #2f6b3a;
+    --warn: #8a5a00;
+    --warn-soft: #fbf3df;
     --radius: 8px;
   }
   * { box-sizing: border-box; }
@@ -28,60 +30,69 @@
     grid-template-rows: auto 1fr;
   }
   header {
-    display: flex; align-items: center; gap: 16px;
-    padding: 12px 20px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 18px;
     border-bottom: 1px solid var(--rule);
     background: var(--sheet);
   }
   header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-  header .file { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .file { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
   header .spacer { flex: 1; }
   button, .btn {
     font: inherit; font-size: 14px;
     border: 1px solid var(--rule); background: var(--sheet); color: var(--ink);
-    padding: 6px 16px; border-radius: var(--radius); cursor: pointer;
+    padding: 5px 14px; border-radius: var(--radius); cursor: pointer;
     transition: border-color .15s ease, background-color .15s ease;
   }
+  button.sm { padding: 4px 10px; font-size: 13px; }
   button:hover:not(:disabled), .btn:hover { border-color: var(--ink); }
   button:disabled { opacity: .45; cursor: default; }
   button:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.primary { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
   button.danger { color: var(--accent); border-color: #e3c2bf; }
   button.danger:hover:not(:disabled) { border-color: var(--accent); }
+  button.warn { color: var(--warn); border-color: #e2c98e; background: var(--warn-soft); }
 
-  main { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+  main { display: grid; grid-template-columns: 350px 1fr; min-height: 0; }
   aside {
     border-left: 1px solid var(--rule); background: var(--sheet);
-    padding: 20px; overflow: auto; display: flex; flex-direction: column; gap: 20px;
+    padding: 18px; overflow: auto; display: flex; flex-direction: column; gap: 16px;
   }
-  aside h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
-  .word { font-size: 28px; font-weight: 600; line-height: 1.3; word-break: break-word; }
-  .hint { color: var(--muted); margin: 0; }
-  textarea {
-    width: 100%; font: inherit; font-size: 18px; padding: 8px 12px; resize: vertical;
-    border: 1px solid var(--rule); border-radius: var(--radius); background: #fff;
+  aside h2 { font-size: 13px; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+  .word { font-size: 26px; font-weight: 600; line-height: 1.3; word-break: break-word; }
+  .hint { color: var(--muted); margin: 0; font-size: 14px; }
+  textarea, input[type="search"], input[type="number"] {
+    font: inherit; border: 1px solid var(--rule); border-radius: var(--radius); background: #fff; color: var(--ink);
   }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .opt { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 4px 0; cursor: pointer; }
+  textarea { width: 100%; font-size: 18px; padding: 8px 12px; resize: vertical; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .opt { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 5px 0; cursor: pointer; }
   .opt input { margin-top: 5px; }
-  .opt small { display: block; color: var(--muted); }
-  .msg { white-space: pre-line; padding: 8px 12px; border-radius: var(--radius); font-size: 14px; margin: 0; }
+  .opt small { display: block; color: var(--muted); font-size: 12px; }
+  .msg { white-space: pre-line; padding: 8px 12px; border-radius: var(--radius); font-size: 13.5px; margin: 0; }
   .msg.err { background: var(--accent-soft); color: #7d1a14; }
   .msg.ok { background: #e4efe3; color: var(--ok); }
   .msg:empty { display: none; }
   ol.log { margin: 0; padding-inline-start: 20px; font-size: 14px; display: grid; gap: 4px; }
+  ol.log li { cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+  ol.log li:hover { background: var(--paper); }
   ol.log del { color: var(--accent); text-decoration-thickness: 1.5px; }
   ol.log ins { text-decoration: none; font-weight: 600; }
   ol.log .arrow { color: var(--muted); margin: 0 4px; }
-  ol.log:empty::before { content: "ما فيه تعديلات بعد"; color: var(--muted); margin-inline-start: -20px; }
+  ol.log:empty::before { content: "ما فيه تعديلات بعد"; color: var(--muted); margin-inline-start: -20px; cursor: default; }
   hr { border: 0; border-top: 1px solid var(--rule); margin: 0; }
+
+  .search-box { display: flex; gap: 6px; align-items: center; }
+  .search-box input[type="search"] { flex: 1; padding: 5px 10px; font-size: 14px; min-width: 0; }
+  .search-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; align-items: center; }
 
   .viewer { overflow: auto; min-height: 0; display: flex; flex-direction: column; }
   .toolbar {
-    position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center;
-    padding: 8px 20px; background: var(--paper); border-bottom: 1px solid var(--rule);
+    position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding: 8px 18px; background: var(--paper); border-bottom: 1px solid var(--rule);
   }
-  .toolbar .count { min-width: 88px; text-align: center; font-size: 14px; color: var(--muted); }
+  .toolbar .page-nav { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--muted); }
+  .toolbar input[type="number"] { width: 58px; padding: 3px 6px; text-align: center; font-size: 14px; }
   .stage { padding: 24px; display: flex; }
   .sheet { position: relative; box-shadow: 0 1px 3px rgba(0,0,0,.12); background: #fff; flex: none; margin-inline: auto; }
   .sheet img { display: block; width: 100%; height: auto; user-select: none; }
@@ -91,7 +102,15 @@
   }
   .boxes button:hover { background: var(--mark); outline: 1px solid var(--accent); }
   .boxes button.sel { background: var(--mark); outline: 2px solid var(--accent); }
+  .boxes button.hit { background: rgba(138, 90, 0, .18); outline: 1px solid var(--warn); }
+  .boxes button.fhit { background: rgba(47, 107, 58, .18); outline: 1px solid var(--ok); }
   .sheet.orig .boxes { display: none; }
+  .font-meta { font-size: 12.5px; color: var(--muted); margin-top: 6px; padding: 5px 9px; background: var(--paper); border-radius: 6px; direction: ltr; text-align: right; }
+  ul.fonts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+  ul.fonts li { padding: 6px 9px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  ul.fonts li:hover, ul.fonts li.active { border-color: var(--ok); background: #edf5ed; }
+  ul.fonts .fname { font-weight: 600; direction: ltr; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.fonts .finfo { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 
   .drop {
     margin: auto; width: min(520px, 90%); padding: 48px 32px; text-align: center;
@@ -110,12 +129,28 @@
   <span class="file" id="fileName"></span>
   <span class="spacer"></span>
   <label class="btn">فتح ملف<input type="file" id="picker" accept="application/pdf,.pdf" hidden></label>
-  <button id="undoBtn" disabled>تراجع</button>
+  <button id="undoBtn" disabled title="Ctrl+Z">تراجع</button>
+  <button id="redoBtn" disabled title="Ctrl+Y">إعادة</button>
   <button id="saveBtn" class="primary" disabled>حفظ نسخة</button>
 </header>
 
 <main>
   <aside>
+    <section id="searchSection" hidden>
+      <h2>بحث في الملف (Ctrl+F)</h2>
+      <div class="search-box">
+        <input type="search" id="searchInput" placeholder="اكتب كلمة للبحث...">
+        <button id="searchBtn" class="sm">بحث</button>
+      </div>
+      <div class="search-meta" id="searchMeta" hidden>
+        <span id="searchCount"></span>
+        <div class="row" style="gap:4px">
+          <button id="searchPrev" class="sm">السابق</button>
+          <button id="searchNext" class="sm">التالي</button>
+        </div>
+      </div>
+    </section>
+
     <section id="idle">
       <h2>الكلمة</h2>
       <p class="hint">اضغط على أي كلمة في الصفحة عشان تحذفها أو تعدّلها.</p>
@@ -124,6 +159,7 @@
     <section id="editor" hidden>
       <h2>الكلمة المختارة</h2>
       <div class="word" id="selWord"></div>
+      <div class="font-meta" id="wordFont" hidden></div>
     </section>
 
     <section id="actions" hidden>
@@ -132,14 +168,20 @@
       <div class="row" style="margin-top:8px">
         <button id="replaceBtn" class="primary">استبدل</button>
         <button id="deleteBtn" class="danger">احذف الكلمة</button>
+        <button id="stripBtn" class="sm" title="إزالة الحركات والمد من النص الجديد">بدون تشكيل</button>
+      </div>
+      <div id="fallbackBox" hidden style="margin-top:8px">
+        <button id="fallbackBtn" class="warn" style="width:100%">ارسم الكلمة بخط بديل (عند نقص الحروف)</button>
       </div>
     </section>
 
     <section id="spacing" hidden>
-      <h2>المسافة بعد التعديل</h2>
-      <label class="opt"><input type="radio" name="spread" value="1" checked>
-        <span>وزّعها على السطر<small>السطر يبقى بنفس طوله ومحاذاته</small></span></label>
-      <label class="opt"><input type="radio" name="spread" value="0">
+      <h2>المسافة عند الحذف أو التعديل</h2>
+      <label class="opt"><input type="radio" name="mode" value="close" checked>
+        <span>اسحب النص وأغلق الفراغ<small>يسد مكان الكلمة بمسافة طبيعية (مناسب للحذف)</small></span></label>
+      <label class="opt"><input type="radio" name="mode" value="spread">
+        <span>وزّعها على كامل السطر<small>يحفظ بداية ونهاية السطر مع توزيع المسافات</small></span></label>
+      <label class="opt"><input type="radio" name="mode" value="keep">
         <span>خلّها مكان الكلمة<small>باقي السطر ما يتحرك</small></span></label>
     </section>
 
@@ -150,17 +192,29 @@
       <h2>التعديلات</h2>
       <ol class="log" id="log"></ol>
     </section>
+
+    <hr>
+    <section id="fontsSection" hidden>
+      <h2>الخطوط في الصفحة</h2>
+      <ul class="fonts" id="fontsList"></ul>
+    </section>
   </aside>
 
   <div class="viewer" id="viewer">
     <div class="toolbar" id="toolbar" hidden>
-      <button id="prevBtn" aria-label="الصفحة السابقة">→</button>
-      <span class="count" id="pageCount"></span>
-      <button id="nextBtn" aria-label="الصفحة التالية">←</button>
+      <div class="page-nav">
+        <button id="prevBtn" class="sm" aria-label="الصفحة السابقة">→</button>
+        <span>صفحة</span>
+        <input type="number" id="pageInput" min="1" value="1" aria-label="رقم الصفحة">
+        <span id="pageTotal">من 1</span>
+        <button id="nextBtn" class="sm" aria-label="الصفحة التالية">←</button>
+      </div>
+      <button id="rotateBtn" class="sm" title="تدوير 90°">تدوير</button>
+      <button id="delPageBtn" class="sm danger" title="حذف هذه الصفحة">حذف صفحة</button>
       <span class="spacer" style="flex:1"></span>
       <button id="compareBtn" title="اضغط مع الاستمرار">قارن بالأصل</button>
-      <button id="zoomOut" aria-label="تصغير">−</button>
-      <button id="zoomIn" aria-label="تكبير">+</button>
+      <button id="zoomOut" class="sm" aria-label="تصغير">−</button>
+      <button id="zoomIn" class="sm" aria-label="تكبير">+</button>
     </div>
     <div class="drop" id="drop">
       <strong>افتح ملف PDF</strong>
@@ -178,7 +232,11 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const st = { page: 0, pages: 0, words: [], sel: null, zoom: 1, name: "", edits: 0, ratio: 1.4 };
+const st = {
+  page: 0, pages: 0, words: [], fonts: [], fontFilter: null, sel: null, zoom: 1, name: "",
+  edits: 0, ratio: 1.4, curUrl: null, origUrl: null,
+  hits: [], hitIdx: -1
+};
 
 async function api(path, opts = {}) {
   document.body.classList.add("busy");
@@ -186,12 +244,18 @@ async function api(path, opts = {}) {
     const r = await fetch(path, opts);
     const json = (r.headers.get("content-type") || "").includes("json");
     const data = json ? await r.json() : await r.blob();
-    if (!r.ok) throw new Error((json && data.error) || "صار خطأ");
+    if (!r.ok) {
+      const err = new Error((json && data.error) || "صار خطأ");
+      err.code = json && data.code;
+      throw err;
+    }
     return data;
   } finally { document.body.classList.remove("busy"); }
 }
 
 function say(text, kind = "err") { const m = $("msg"); m.textContent = text || ""; m.className = "msg " + kind; }
+
+function setFallbackVisible(show) { $("fallbackBox").hidden = !show; }
 
 async function openFile(file) {
   if (!file) return;
@@ -203,13 +267,14 @@ async function openFile(file) {
 }
 
 async function showFile(name) {
-  st.name = name; st.page = 0; st.zoom = 1;
+  st.name = name; st.page = 0; st.zoom = 1; st.hits = []; st.hitIdx = -1;
+  $("searchMeta").hidden = true; $("searchInput").value = "";
   $("fileName").textContent = name;
-  $("drop").hidden = true; $("stage").hidden = false; $("toolbar").hidden = false;
+  $("drop").hidden = true; $("stage").hidden = false; $("toolbar").hidden = false; $("searchSection").hidden = false;
   await loadPage();
 }
 
-const native = () => window.pywebview && window.pywebview.api;  // inside the desktop window
+const native = () => window.pywebview && window.pywebview.api;
 
 async function nativeOpen() {
   say("");
@@ -219,23 +284,49 @@ async function nativeOpen() {
   await showFile(r.name);
 }
 
-async function loadPage() {
+async function refreshPageImage(preloadOrig = true) {
+  const zoomParam = st.zoom > 1.2 ? st.zoom.toFixed(2) : "1";
+  const curBlob = await api(`/page?i=${st.page}&orig=0&zoom=${zoomParam}&t=${Date.now()}`);
+  if (st.curUrl) URL.revokeObjectURL(st.curUrl);
+  st.curUrl = URL.createObjectURL(curBlob);
+  $("pageImg").src = st.curUrl;
+  if (preloadOrig) {
+    if (st.origUrl) { URL.revokeObjectURL(st.origUrl); st.origUrl = null; }
+    fetch(`/page?i=${st.page}&orig=1&zoom=${zoomParam}&t=${Date.now()}`)
+      .then(r => r.ok ? r.blob() : null)
+      .then(b => { if (b) st.origUrl = URL.createObjectURL(b); })
+      .catch(() => {});
+  }
+}
+
+async function loadPage(selectWordId = null) {
   const info = await api(`/words?i=${st.page}`);
-  st.pages = info.pages; st.words = info.words; st.ratio = info.ratio;
-  $("pageImg").src = `/page?i=${st.page}&t=${Date.now()}`;
-  $("pageCount").textContent = `صفحة ${st.page + 1} من ${st.pages}`;
-  $("prevBtn").disabled = st.page === 0;
+  st.pages = info.pages; st.words = info.words; st.fonts = info.fonts || []; st.fontFilter = null; st.ratio = info.ratio;
+  await refreshPageImage(true);
+  $("pageInput").value = st.page + 1;
+  $("pageInput").max = st.pages;
+  $("pageTotal").textContent = `من ${st.pages}`;
+  $("prevBtn").disabled = st.page <= 0;
   $("nextBtn").disabled = st.page >= st.pages - 1;
+  $("delPageBtn").disabled = st.pages <= 1;
   $("undoBtn").disabled = info.log.length === 0;
+  $("redoBtn").disabled = !info.can_redo;
   $("saveBtn").disabled = info.log.length === 0;
   st.edits = info.log.length;
   $("log").replaceChildren(...info.log.map(logItem));
-  drawBoxes(); select(null); fit();
+  renderFonts();
+  drawBoxes();
+  select(selectWordId);
+  fit();
+  if (selectWordId !== null && $("boxes").children[selectWordId]) {
+    $("boxes").children[selectWordId].scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  }
 }
 
-// "حذف «x»" -> struck-through x; "«a» ← «b»" -> struck a, then b (a proofreader's mark)
-function logItem(t) {
+function logItem(entry) {
   const li = document.createElement("li");
+  const t = typeof entry === "string" ? entry : entry.desc;
+  const p = typeof entry === "string" ? null : entry.page;
   const m = t.match(/«(.*)» ← «(.*)»/) || t.match(/حذف «(.*)»/);
   const del = Object.assign(document.createElement("del"), { textContent: m ? m[1] : t });
   li.append(del);
@@ -243,16 +334,43 @@ function logItem(t) {
     li.append(Object.assign(document.createElement("span"), { className: "arrow", textContent: "←" }),
               Object.assign(document.createElement("ins"), { textContent: m[2] }));
   }
+  if (p !== null && p !== undefined) {
+    li.title = `انتقل إلى صفحة ${p + 1}`;
+    li.onclick = () => { if (p >= 0 && p < st.pages) { st.page = p; loadPage(); } };
+  }
   return li;
+}
+
+function renderFonts() {
+  const sec = $("fontsSection"), ul = $("fontsList");
+  sec.hidden = !st.fonts.length;
+  ul.replaceChildren(...st.fonts.map((f, idx) => {
+    const li = document.createElement("li");
+    li.classList.toggle("active", st.fontFilter === idx);
+    li.title = `${f.raw || f.name} (${f.type}${f.encoding ? " / " + f.encoding : ""})${f.why ? " - " + f.why : ""}`;
+    const nameEl = Object.assign(document.createElement("span"), { className: "fname", textContent: f.name });
+    const status = f.embedded ? "مضمّن" : "غير مضمّن";
+    const infoEl = Object.assign(document.createElement("span"), { className: "finfo", textContent: `${f.type} · ${status} · ${f.count}` });
+    li.append(nameEl, infoEl);
+    li.onclick = () => {
+      st.fontFilter = st.fontFilter === idx ? null : idx;
+      renderFonts();
+      drawBoxes();
+    };
+    return li;
+  }));
 }
 
 function drawBoxes() {
   const box = $("boxes"); box.replaceChildren();
+  const pageHits = new Set(st.hits.filter(h => h.page === st.page).map(h => h.id));
   for (const w of st.words) {
     const b = document.createElement("button");
     const [x0, y0, x1, y1] = w.box;
     Object.assign(b.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
     b.title = w.text; b.setAttribute("aria-label", w.text);
+    if (pageHits.has(w.id)) b.classList.add("hit");
+    if (st.fontFilter !== null && w.font_idx === st.fontFilter) b.classList.add("fhit");
     b.onclick = () => select(w.id);
     box.append(b);
   }
@@ -260,15 +378,50 @@ function drawBoxes() {
 
 function select(id) {
   st.sel = id;
+  setFallbackVisible(false);
   [...$("boxes").children].forEach((b, i) => b.classList.toggle("sel", i === id));
-  const w = id === null ? null : st.words[id];
+  const w = id === null || !st.words[id] ? null : st.words[id];
   $("idle").hidden = !!w; $("editor").hidden = !w; $("actions").hidden = !w; $("spacing").hidden = !w;
-  if (w) { $("selWord").textContent = w.text; $("newText").value = w.text; say(""); }
+  if (w) {
+    $("selWord").textContent = w.text;
+    $("newText").value = w.text;
+    const f = st.fonts[w.font_idx];
+    const wf = $("wordFont");
+    if (f) {
+      wf.hidden = false;
+      wf.textContent = `الخط: ${f.name} · ${w.fs} pt · ${f.type} (${f.embedded ? "مضمّن" : "غير مضمّن"})`;
+      wf.title = f.raw || f.name;
+    } else {
+      wf.hidden = true;
+    }
+    say("");
+  } else {
+    $("wordFont").hidden = true;
+  }
+}
+
+function selectedMode(kind) {
+  const checked = document.querySelector("input[name=mode]:checked");
+  return checked ? checked.value : (kind === "delete" ? "close" : "spread");
+}
+
+async function refreshSearchIfActive() {
+  const q = $("searchInput").value.trim();
+  if (!q || $("searchSection").hidden) return;
+  try {
+    const r = await api(`/search?q=${encodeURIComponent(q)}`);
+    st.hits = r.hits || [];
+    $("searchMeta").hidden = !st.hits.length && !q;
+    $("searchCount").textContent = st.hits.length ? `${Math.min(Math.max(st.hitIdx, 0), st.hits.length - 1) + 1} من ${st.hits.length}` : "ما فيه نتائج";
+    drawBoxes();
+  } catch (_) {}
 }
 
 async function edit(kind) {
   if (st.sel === null) return;
-  const body = { page: st.page, id: st.sel, spread: document.querySelector("input[name=spread]:checked").value === "1" };
+  setFallbackVisible(false);
+  const mode = selectedMode(kind);
+  const body = { page: st.page, id: st.sel, mode, spread: mode === "spread" };
   if (kind === "replace") {
     body.text = $("newText").value;
     if (body.text.trim() === st.words[st.sel].text) return say("ما تغيّر شي في النص");
@@ -276,13 +429,79 @@ async function edit(kind) {
   try {
     const r = await api("/" + kind, { method: "POST", body: JSON.stringify(body) });
     await loadPage();
+    await refreshSearchIfActive();
     say(r.note || (kind === "delete" ? "انحذفت الكلمة" : "انعدّلت الكلمة"), r.note ? "err" : "ok");
+  } catch (e) {
+    if (e.code === "missing_glyphs") setFallbackVisible(true);
+    say(e.message);
+  }
+}
+
+async function replaceFallback() {
+  if (st.sel === null) return;
+  const text = $("newText").value;
+  try {
+    const r = await api("/replace_fallback", { method: "POST", body: JSON.stringify({ page: st.page, id: st.sel, text }) });
+    setFallbackVisible(false);
+    await loadPage();
+    await refreshSearchIfActive();
+    say(r.note || "انعدّلت الكلمة", "ok");
   } catch (e) { say(e.message); }
 }
 
 async function undo() {
-  try { await api("/undo", { method: "POST" }); await loadPage(); say("رجّعت آخر تعديل", "ok"); }
-  catch (e) { say(e.message); }
+  try {
+    const r = await api("/undo", { method: "POST" });
+    if (typeof r.page === "number" && r.page >= 0) st.page = r.page;
+    await loadPage();
+    await refreshSearchIfActive();
+    say("رجّعت آخر تعديل", "ok");
+  } catch (e) { say(e.message); }
+}
+
+async function redo() {
+  try {
+    const r = await api("/redo", { method: "POST" });
+    if (typeof r.page === "number" && r.page >= 0) st.page = r.page;
+    await loadPage();
+    await refreshSearchIfActive();
+    say("أعدت التعديل", "ok");
+  } catch (e) { say(e.message); }
+}
+
+async function runSearch() {
+  const q = $("searchInput").value.trim();
+  if (!q) { st.hits = []; st.hitIdx = -1; $("searchMeta").hidden = true; drawBoxes(); return; }
+  try {
+    const r = await api(`/search?q=${encodeURIComponent(q)}`);
+    st.hits = r.hits || [];
+    $("searchMeta").hidden = false;
+    if (!st.hits.length) {
+      st.hitIdx = -1;
+      $("searchCount").textContent = "ما فيه نتائج";
+      drawBoxes();
+      return;
+    }
+    st.hitIdx = 0;
+    await jumpToHit(0);
+  } catch (e) { say(e.message); }
+}
+
+async function jumpToHit(idx) {
+  if (!st.hits.length) return;
+  st.hitIdx = (idx + st.hits.length) % st.hits.length;
+  const h = st.hits[st.hitIdx];
+  $("searchCount").textContent = `${st.hitIdx + 1} من ${st.hits.length} (ص${h.page + 1})`;
+  if (h.page !== st.page) {
+    st.page = h.page;
+    await loadPage(h.id);
+  } else {
+    drawBoxes();
+    select(h.id);
+    if ($("boxes").children[h.id]) {
+      $("boxes").children[h.id].scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+    }
+  }
 }
 
 async function save() {
@@ -291,9 +510,7 @@ async function save() {
     if (!r) return;
     if (r.error) return say(r.error);
     st.edits = 0;
-    return say(`انحفظت النسخة في:
-${r.path}
-الملف الأصلي ما تغيّر.`, "ok");
+    return say(`انحفظت النسخة في:\n${r.path}\nالملف الأصلي ما تغيّر.`, "ok");
   }
   try {
     const blob = await api("/save");
@@ -315,29 +532,110 @@ function fit() {
 document.querySelectorAll("label.btn").forEach(l => l.addEventListener("click", e => {
   if (native()) { e.preventDefault(); nativeOpen(); }
 }));
-$("picker").onchange = e => openFile(e.target.files[0]);
-$("picker2").onchange = e => openFile(e.target.files[0]);
+$("picker").onchange = e => { openFile(e.target.files[0]); e.target.value = ""; };
+$("picker2").onchange = e => { openFile(e.target.files[0]); e.target.value = ""; };
 $("deleteBtn").onclick = () => edit("delete");
 $("replaceBtn").onclick = () => edit("replace");
+$("stripBtn").onclick = () => {
+  $("newText").value = $("newText").value.replace(/[\u0640\u064B-\u065F\u0670\u0610-\u061A\u06D6-\u06ED\uFE70-\uFE7F\uFC5E-\uFC63\uFCF2-\uFCF4]/g, "");
+  $("newText").focus();
+};
+$("fallbackBtn").onclick = replaceFallback;
 $("undoBtn").onclick = undo;
+$("redoBtn").onclick = redo;
 $("saveBtn").onclick = save;
-$("prevBtn").onclick = () => { st.page--; loadPage(); };
-$("nextBtn").onclick = () => { st.page++; loadPage(); };
-$("zoomIn").onclick = () => { st.zoom = Math.min(4, st.zoom * 1.25); fit(); };
-$("zoomOut").onclick = () => { st.zoom = Math.max(0.5, st.zoom / 1.25); fit(); };
+$("prevBtn").onclick = () => { if (st.page > 0) { st.page--; loadPage(); } };
+$("nextBtn").onclick = () => { if (st.page < st.pages - 1) { st.page++; loadPage(); } };
+$("pageInput").onchange = () => {
+  const p = Math.max(1, Math.min(st.pages, parseInt($("pageInput").value || "1", 10))) - 1;
+  st.page = p;
+  loadPage();
+};
+$("rotateBtn").onclick = async () => {
+  try { await api("/rotate", { method: "POST", body: JSON.stringify({ page: st.page, delta: 90 }) }); await loadPage(); }
+  catch (e) { say(e.message); }
+};
+let delArmTimer = null;
+function disarmDelPage() {
+  const b = $("delPageBtn");
+  delete b.dataset.arm;
+  b.textContent = "حذف صفحة";
+  if (delArmTimer) { clearTimeout(delArmTimer); delArmTimer = null; }
+}
+$("delPageBtn").onclick = async () => {
+  const b = $("delPageBtn");
+  if (!b.dataset.arm) {
+    b.dataset.arm = "1";
+    b.textContent = "تأكيد الحذف؟";
+    delArmTimer = setTimeout(disarmDelPage, 3000);
+    return;
+  }
+  disarmDelPage();
+  try { const r = await api("/delete_page", { method: "POST", body: JSON.stringify({ page: st.page }) }); st.page = r.page; await loadPage(); }
+  catch (e) { say(e.message); }
+};
+let zoomRenderTimer = null;
+function applyZoom(newZoom, anchorX = null, anchorY = null) {
+  const clamped = Math.max(0.5, Math.min(4.0, newZoom));
+  if (Math.abs(clamped - st.zoom) < 0.001) return;
+  const viewer = $("viewer");
+  const prevZoom = st.zoom;
+  const ratio = clamped / prevZoom;
+  st.zoom = clamped;
+  if (anchorX !== null && anchorY !== null) {
+    const vr = viewer.getBoundingClientRect();
+    const ox = anchorX - vr.left;
+    const oy = anchorY - vr.top;
+    const targetLeft = (viewer.scrollLeft + ox) * ratio - ox;
+    const targetTop = (viewer.scrollTop + oy) * ratio - oy;
+    fit();
+    viewer.scrollLeft = targetLeft;
+    viewer.scrollTop = targetTop;
+  } else {
+    fit();
+  }
+  if (zoomRenderTimer) clearTimeout(zoomRenderTimer);
+  if (st.zoom > 1.2) {
+    zoomRenderTimer = setTimeout(() => { zoomRenderTimer = null; refreshPageImage(false); }, 180);
+  }
+}
+$("zoomIn").onclick = () => { applyZoom(st.zoom * 1.25); if (st.zoom > 1.2) refreshPageImage(false); };
+$("zoomOut").onclick = () => applyZoom(st.zoom / 1.25);
+document.addEventListener("wheel", e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  if ($("stage").hidden) return;
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  applyZoom(st.zoom * factor, e.clientX, e.clientY);
+}, { passive: false });
+$("searchBtn").onclick = runSearch;
+$("searchInput").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); runSearch(); } };
+$("searchPrev").onclick = () => jumpToHit(st.hitIdx - 1);
+$("searchNext").onclick = () => jumpToHit(st.hitIdx + 1);
+
 const showOrig = on => {
   $("sheet").classList.toggle("orig", on);
-  $("pageImg").src = `/page?i=${st.page}&orig=${on ? 1 : 0}&t=${Date.now()}`;
+  if (on && st.origUrl) $("pageImg").src = st.origUrl;
+  else if (!on && st.curUrl) $("pageImg").src = st.curUrl;
+  else $("pageImg").src = `/page?i=${st.page}&orig=${on ? 1 : 0}&t=${Date.now()}`;
 };
 $("compareBtn").onpointerdown = () => showOrig(true);
-["onpointerup", "onpointerleave"].forEach(ev => $("compareBtn")[ev] = () => $("sheet").classList.contains("orig") && showOrig(false));
-$("newText").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); edit("replace"); } };
+["onpointerup", "onpointerleave", "onpointercancel", "onblur"].forEach(ev => $("compareBtn")[ev] = () => $("sheet").classList.contains("orig") && showOrig(false));
+$("newText").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); edit("replace"); }
+  if (e.key === "Escape") { e.preventDefault(); select(null); $("newText").blur(); }
+};
 window.onresize = fit;
 document.onkeydown = e => {
-  if (e.target.tagName === "TEXTAREA") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    if (!$("searchSection").hidden) { e.preventDefault(); $("searchInput").focus(); $("searchInput").select(); }
+    return;
+  }
+  if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
   if (e.key === "Delete" && st.sel !== null) edit("delete");
   if (e.key === "Escape") select(null);
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
 };
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));

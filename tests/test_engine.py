@@ -1,0 +1,309 @@
+"""Automated tests covering Arabic shaping, word detection, spacing, CropBox, and API endpoints."""
+import io
+import json
+import os
+import re
+import sys
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+import pymupdf as fitz
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import app as pdf_app
+import engine
+
+
+ARIAL = r"C:\Windows\Fonts\arial.ttf"
+
+
+def _make_base_tounicode_arabic_pdf():
+    """Create a realistic Arabic PDF whose ToUnicode maps contextual glyphs to base Unicode (e.g. U+0645)."""
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=400)
+    page.insert_font(fontname="ar", fontfile=ARIAL)
+
+    # Line 1: many initial/medial م (من مع محمد محمود) + end-of-word م next to digit and period!
+    lines = [
+        ("من مع محمد محمود اليوم. 2026م", 320, 80),
+        ("قال الوزير كلام مهم في الاجتماع اليوم", 520, 140),
+    ]
+    for txt, x_right, y in lines:
+        vis = "".join(g for g, _ in engine.visual_order(engine.shape(txt), lambda u: u[1]))
+        f = fitz.Font(fontfile=ARIAL)
+        w = f.text_length(vis, fontsize=16)
+        page.insert_text((x_right - w, y), vis, fontname="ar", fontsize=16)
+
+    data = doc.tobytes()
+    # Rewrite font ToUnicode CMap so presentation forms (0xFE70..0xFEFC) map back to base Arabic letters,
+    # mimicking InDesign/HarfBuzz newspaper PDFs where isolated/final/initial/medial م all share U+0645.
+    d2 = fitz.open("pdf", data)
+    for f in d2[0].get_fonts(full=True):
+        xref = f[0]
+        typ, val = d2.xref_get_key(xref, "ToUnicode")
+        if typ == "xref":
+            tu_xref = int(val.split()[0])
+            raw = d2.xref_stream(tu_xref)
+            cmap = engine.parse_cmap(raw)
+            lines_cmap = [
+                b"/CIDInit /ProcSet findresource begin",
+                b"12 dict begin",
+                b"begincmap",
+                b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+                b"/CMapName /Adobe-Identity-UCS def",
+                b"/CMapType 2 def",
+                b"1 begincodespacerange",
+                b"<0000> <FFFF>",
+                b"endcodespacerange",
+            ]
+            items = sorted(cmap.items())
+            for i in range(0, len(items), 100):
+                chunk = items[i:i + 100]
+                lines_cmap.append(f"{len(chunk)} beginbfchar".encode())
+                for cid, u in chunk:
+                    import unicodedata
+                    base = unicodedata.normalize("NFKC", u)
+                    hx = base.encode("utf-16-be").hex().upper()
+                    lines_cmap.append(f"<{cid:04X}> <{hx}>".encode())
+                lines_cmap.append(b"endbfchar")
+            lines_cmap += [b"endcmap", b"CMapName currentdict /CMap defineresource pop", b"end", b"end"]
+            d2.update_stream(tu_xref, b"\n".join(lines_cmap))
+    return d2.tobytes()
+
+
+class EngineTests(unittest.TestCase):
+    def test_mim_end_of_word_uses_final_or_isolated_never_initial(self):
+        pdf_bytes = _make_base_tounicode_arabic_pdf()
+        ed = engine.Editor(pdf_bytes)
+        ws = ed.words(0)
+        wid = next(i for i, w in enumerate(ws) if w.text == "مهم")
+        # Check what codes the font learned for isolated vs initial م
+        f = ws[wid].op.font
+        init_codes = set(f.learned.get("\ufee3", {}).keys())
+        isol_codes = set(f.learned.get("\ufee1", {}).keys())
+        final_codes = set(f.learned.get("\ufee2", {}).keys())
+        self.assertTrue(isol_codes, f"isolated م should be learned from اليوم./2026م, learned={dict(f.learned)}")
+        self.assertTrue(final_codes, "final ـم should be learned")
+        self.assertTrue(init_codes.isdisjoint(isol_codes), "initial and isolated م codes must be distinct")
+
+        # Replace 'مهم' -> 'كلام' (ends with isolated م after ا)
+        ed.edit(0, wid, "كلام", mode="close")
+        # In visual order inside the stream, 'كلام' puts isolated م leftmost: verify first glyph of new op is isolated!
+        ws_after = ed.words(0)
+        new_w = next(w for w in ws_after if w.text == "كلام")
+        first_glyph_code = next(it[1] for it in new_w.op.items[new_w.lo:new_w.hi + 1] if it[0] == "g")
+        self.assertIn(first_glyph_code, isol_codes)
+        self.assertNotIn(first_glyph_code, init_codes)
+        self.assertEqual(ed.problems(), [])
+
+    def test_never_falls_back_isolated_mim_to_initial_code(self):
+        f = engine.Font.__new__(engine.Font)
+        f.doc = None
+        f.xref = 0
+        f.ok, f.why, f.nbytes, f.widths, f.dw, f.tu = True, "", 2, {}, 1000, {}
+        f.rev = __import__("collections").defaultdict(__import__("collections").Counter)
+        f.learned = __import__("collections").defaultdict(__import__("collections").Counter)
+        f.used = set()
+        f._gsub_checked, f._gsub_map = True, {}
+        # Simulate font where initial مـ (0x10) and medial ـمـ (0x11) map to base 'م',
+        # and isolated ﻡ was NEVER learned.
+        f.rev["م"][0x10] = 20
+        f.rev["م"][0x11] = 10
+        f.learned["\ufee3"][0x10] = 20
+        f.learned["\ufee4"][0x11] = 10
+        # Must return None rather than silently returning 0x10 (initial مـ without tail)!
+        self.assertIsNone(f.code_for("\ufee1", "م"))
+
+    def test_lam_alef_with_diacritic_and_numeric_bidi(self):
+        sh = engine.shape("لَا")
+        self.assertEqual(len(sh), 2)
+        self.assertEqual(sh[0][0], "\ufefb")  # ﻷ/ﻻ isolated lam-alef
+        text = "نسبة 12.5% بتاريخ 2026/12/11 هنا"
+        vis = "".join(g for g, _ in engine.visual_order(engine.shape(text), lambda u: u[1]))
+        self.assertIn("12.5%", vis)
+        self.assertIn("2026/12/11", vis)
+
+    def test_intra_word_kern_and_multi_op_word_merging(self):
+        doc = fitz.open()
+        page = doc.new_page(width=500, height=300)
+        # Write 'hello' split across two adjacent Tj calls (he + llo) and 'world' with -265 intra-word kern
+        # where original engine (>250) wrongly split 'world' into 'wo' + 'rld'.
+        stream = b"BT /F1 14 Tf 1 0 0 1 100 200 Tm (he)Tj (llo)Tj 1 0 0 1 100 160 Tm [(wo) -265 (rld)]TJ ET"
+        cx = doc.get_new_xref()
+        doc.update_object(cx, "<<>>")
+        doc.update_stream(cx, stream)
+        px = page.xref
+        doc.xref_set_key(px, "Contents", f"{cx} 0 R")
+        fx = doc.get_new_xref()
+        # Type1 font with space width = 500 (at index 32) and 500 widths for ASCII
+        widths = " ".join(["500"] * 96)
+        doc.update_object(fx, f"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 127 /Widths [{widths}]>>")
+        doc.xref_set_key(px, "Resources", f"<</Font <</F1 {fx} 0 R>>>>")
+
+        ed = engine.Editor(doc.tobytes())
+        texts = [w.text for w in ed.words(0)]
+        self.assertEqual(texts, ["hello", "world"])
+        ed.edit(0, 0, "hero", mode="close")
+        self.assertEqual([w.text for w in ed.words(0)], ["hero", "world"])
+
+    def test_arabic_split_word_and_delete_spacing(self):
+        # Verify Arabic newspaper lines: word split across two adjacent Tj ops merges cleanly,
+        # and deleting a word in RTL keeps flush-right margin without huge gaps.
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=300)
+        page.insert_font(fontname="ar", fontfile=ARIAL)
+        f = fitz.Font(fontfile=ARIAL)
+        vis_line = "".join(g for g, _ in engine.visual_order(engine.shape("قال الوزير كلام مهم اليوم"), lambda u: u[1]))
+        page.insert_text((500 - f.text_length(vis_line, fontsize=16), 100), vis_line, fontname="ar", fontsize=16)
+
+        ed = engine.Editor(doc.tobytes())
+        ws = ed.words(0)
+        right_before = max(w.rect.x1 for w in ws)
+        wid = next(i for i, w in enumerate(ws) if w.text == "كلام")
+        ed.edit(0, wid, None, mode="close")
+        ws_after = ed.words(0)
+        self.assertNotIn("كلام", [w.text for w in ws_after])
+        right_after = max(w.rect.x1 for w in ws_after)
+        self.assertAlmostEqual(right_before, right_after, delta=0.5)
+        # Adjacent remaining words 'مهم' and 'الوزير' must have normal ~1x space gap, not a deleted-word canyon!
+        r_mhm = next(w.rect for w in ws_after if w.text == "مهم")
+        r_wzr = next(w.rect for w in ws_after if w.text == "الوزير")
+        self.assertLess(r_wzr.x0 - r_mhm.x1, 12.0)
+
+    def test_delete_word_close_and_spread_spacing_and_column_gutter(self):
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=300)
+        cx = doc.get_new_xref()
+        doc.update_object(cx, "<<>>")
+        # Two columns on same y=200 separated by large gutter, and short line on y=150
+        stream = (
+            b"BT /F1 12 Tf "
+            b"1 0 0 1 50 200 Tm [(one) 0 ( ) 0 (two) 0 ( ) 0 (three) 0 ( ) 0 (four)]TJ "
+            b"1 0 0 1 350 200 Tm [(col2a) 0 ( ) 0 (col2b)]TJ "
+            b"1 0 0 1 50 150 Tm [(alpha) 0 ( ) 0 (beta)]TJ "
+            b"ET"
+        )
+        doc.update_stream(cx, stream)
+        fx = doc.get_new_xref()
+        widths = " ".join(["500"] * 96)
+        doc.update_object(fx, f"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 127 /Widths [{widths}]>>")
+        doc.xref_set_key(page.xref, "Resources", f"<</Font <</F1 {fx} 0 R>>>>")
+        doc.xref_set_key(page.xref, "Contents", f"{cx} 0 R")
+
+        ed = engine.Editor(doc.tobytes())
+        ws = ed.words(0)
+        col2_x_before = next(w.rect.x0 for w in ws if w.text == "col2a")
+
+        # Delete 'two' with close mode: 'three' pulls right next to 'one', col2 untouched
+        two_id = next(i for i, w in enumerate(ws) if w.text == "two")
+        ed.edit(0, two_id, None, mode="close")
+        ws_after = ed.words(0)
+        col2_x_after = next(w.rect.x0 for w in ws_after if w.text == "col2a")
+        self.assertAlmostEqual(col2_x_before, col2_x_after, places=2)
+        one_r = next(w.rect for w in ws_after if w.text == "one")
+        three_r = next(w.rect for w in ws_after if w.text == "three")
+        # Normal single space width (~3.3pt at 12pt Helvetica), NOT a huge 25pt hole!
+        self.assertLess(three_r.x0 - one_r.x1, 8.0)
+
+        # Undo + redo
+        ed.undo()
+        self.assertEqual(ed.touched, set())
+        ed.redo()
+        self.assertIn(0, ed.touched)
+
+    def test_cropbox_offset_normalized_boxes(self):
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=800)
+        page.insert_text((100, 100), "hello", fontsize=16)
+        page.set_cropbox(fitz.Rect(50, 50, 550, 750))
+        ed = engine.Editor(doc.tobytes())
+        info = ed.page_info(0)
+        bx0, by0, bx1, by1 = info["words"][0]["box"]
+        # Word at x=100 inside CropBox [50..550] (width 500) -> normalized x0 should be ~0.10, NOT 0.20!
+        self.assertAlmostEqual(bx0, 0.10, delta=0.03)
+        self.assertTrue(0.0 <= by0 < by1 <= 1.0)
+
+    def test_all_arabic_tashkeel_and_cluster_order(self):
+        # 1. Presentation harakat and Shadda ligatures normalize without fake NFKC spaces
+        self.assertEqual(engine._normalize_arabic("\ufc60"), "\u0651\u064e")
+        self.assertEqual(engine._normalize_arabic("\ufe76"), "\u064e")
+        self.assertEqual(engine._normalize_arabic("\ufd3c"), "\u0627\u064b")
+
+        # 2. HarfBuzz/InDesign visual [base, mark] order restores exact [base, mark] logical text
+        hb_visual = ["ﺪ", "ﻤ", "ّ", "َ", "ﺤ", "َ", "ﻣ", "ُ"]  # [m, u], [h, a], [m, shadda, a], [d] in RTL
+        self.assertEqual("".join(engine.to_logical(hb_visual)), "ﻣُﺤَﻤ\u0651\u064eﺪ")
+
+        # 3. Full PDF round-trip with all tashkeel marks in Arial Type0 PDF
+        sample = "مُحَمَّدْ كِتَابًا عِلْمٌ قَلَمٍ لاَ يَأْكُلُ"
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=300)
+        page.insert_font(fontname="ar", fontfile=ARIAL)
+        vis = "".join(g for g, _ in engine.visual_order(engine.shape(sample), lambda u: u[1]))
+        f = fitz.Font(fontfile=ARIAL)
+        page.insert_text((500 - f.text_length(vis, fontsize=16), 100), vis, fontname="ar", fontsize=16)
+
+        ed = engine.Editor(doc.tobytes())
+        ws = ed.words(0)
+        texts = [w.text for w in ws]
+        self.assertIn("مُحَمَّدْ", texts)
+        self.assertIn("كِتَابًا", texts)
+        self.assertIn("عِلْمٌ", texts)
+        self.assertIn("قَلَمٍ", texts)
+        self.assertIn("لاَ", texts)
+        wid = next(i for i, w in enumerate(ws) if w.text == "قَلَمٍ")
+        # Edit using different tashkeel present in font (e.g. كِتَابٌ or عِلْمٍ)
+        ed.edit(0, wid, "عِلْمٍ", mode="close")
+        self.assertIn("عِلْمٍ", [w.text for w in ed.words(0)])
+        self.assertEqual(ed.problems(), [])
+
+    def test_search_fallback_rotate_delete_page_and_http_api(self):
+        doc = fitz.open()
+        for i in range(2):
+            p = doc.new_page(width=500, height=300)
+            p.insert_font(fontname="ar", fontfile=ARIAL)
+            txt = f"الصفحة {i + 1}"
+            vis = "".join(g for g, _ in engine.visual_order(engine.shape(txt), lambda u: u[1]))
+            p.insert_text((200, 100), vis, fontname="ar", fontsize=16)
+
+        ed = engine.Editor(doc.tobytes())
+        info = ed.page_info(0)
+        self.assertTrue(info["fonts"])
+        f0 = info["fonts"][info["words"][0]["font_idx"]]
+        self.assertIn("Arial", f0["name"])
+        self.assertEqual(f0["type"], "Type0")
+        self.assertTrue(f0["embedded"])
+        self.assertEqual(info["words"][0]["fs"], 16.0)
+        hits = ed.search("الصفحه")  # normalized ة -> ه
+        self.assertEqual(len(hits), 2)
+        ed.rotate_page(0, 90)
+        self.assertEqual(ed.doc[0].rotation, 90)
+        ed.delete_page(1)
+        self.assertEqual(len(ed.doc), 1)
+        ed.undo()
+        self.assertEqual(len(ed.doc), 2)
+        note = ed.replace_with_fallback(0, 0, "جريدة")
+        self.assertIn("بديل", note)
+        self.assertEqual(ed.problems(), [])
+
+        # Headless HTTP API smoke test
+        pdf_app.open_bytes(doc.tobytes(), "t.pdf", None)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), pdf_app.Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            with urlopen(f"http://127.0.0.1:{port}/search?q=%D8%A7%D9%84%D8%B5%D9%81%D8%AD%D9%87") as r:
+                res = json.loads(r.read())
+                self.assertEqual(len(res["hits"]), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from engine import Editor, EditError
 
-HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # inside the exe, files unpack to _MEIPASS
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 TITLE = "PDF Editor"
 state = {"ed": None, "path": None, "saved_edits": 0}
 lock = threading.Lock()
@@ -38,11 +38,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with lock:
                 fn()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
         except EditError as e:
             self.reply(400, {"error": str(e)})
-        except Exception as e:  # show the real reason instead of failing silently
+        except Exception as e:
             traceback.print_exc()
-            self.reply(500, {"error": f"صار خطأ غير متوقع: {e}"})
+            try:
+                self.reply(500, {"error": f"صار خطأ غير متوقع: {e}"})
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                pass
 
     def do_GET(self):
         url = urlparse(self.path)
@@ -57,9 +62,15 @@ class Handler(BaseHTTPRequestHandler):
             if ed is None:
                 raise EditError("افتح ملف PDF أول")
             if url.path == "/page":
-                return self.reply(200, ed.render(int(q["i"]), q.get("orig") == "1"), "image/png")
+                pno = max(0, min(len(ed.doc) - 1, int(q.get("i", 0))))
+                zoom = float(q.get("zoom", 1.0))
+                return self.reply(200, ed.render(pno, q.get("orig") == "1", zoom=zoom), "image/png")
             if url.path == "/words":
-                return self.reply(200, ed.page_info(int(q["i"])))
+                pno = max(0, min(len(ed.doc) - 1, int(q.get("i", 0))))
+                return self.reply(200, ed.page_info(pno))
+            if url.path == "/search":
+                pno = int(q["page"]) if q.get("page", "") != "" else None
+                return self.reply(200, {"hits": ed.search(q.get("q", ""), pno)})
             if url.path == "/save":
                 data = ed.save()
                 state["saved_edits"] = len(ed.history)
@@ -81,12 +92,26 @@ class Handler(BaseHTTPRequestHandler):
                 raise EditError("افتح ملف PDF أول")
             d = json.loads(body or b"{}")
             if url.path == "/delete":
-                return self.reply(200, {"note": ed.edit(d["page"], d["id"], None, d.get("spread", True))})
+                return self.reply(200, {"note": ed.edit(d["page"], d["id"], None, d.get("spread", True), d.get("mode"))})
             if url.path == "/replace":
-                return self.reply(200, {"note": ed.edit(d["page"], d["id"], d["text"], d.get("spread", True))})
+                try:
+                    return self.reply(200, {"note": ed.edit(d["page"], d["id"], d["text"], d.get("spread", True), d.get("mode"))})
+                except EditError as e:
+                    msg = str(e)
+                    code_flag = "missing_glyphs" if "مو موجودة في خط الملف" in msg else "error"
+                    return self.reply(400, {"error": msg, "code": code_flag})
+            if url.path == "/replace_fallback":
+                return self.reply(200, {"note": ed.replace_with_fallback(d["page"], d["id"], d["text"])})
             if url.path == "/undo":
-                ed.undo()
+                return self.reply(200, {"page": ed.undo()})
+            if url.path == "/redo":
+                return self.reply(200, {"page": ed.redo()})
+            if url.path == "/rotate":
+                ed.rotate_page(d["page"], d.get("delta", 90))
                 return self.reply(200, {"ok": True})
+            if url.path == "/delete_page":
+                ed.delete_page(d["page"])
+                return self.reply(200, {"page": min(d["page"], len(ed.doc) - 1)})
             self.reply(404, {"error": "not found"})
 
         self.handle_safely(go)
@@ -129,9 +154,12 @@ class Api:
         if ed is None:
             return {"error": "افتح ملف PDF أول"}
         src = Path(state["path"]) if state["path"] else Path.home() / "Downloads" / ed.name
-        picked = self._window.create_file_dialog(webview.FileDialog.SAVE, directory=str(src.parent),
-                                                save_filename=src.stem + "_edited.pdf",
-                                                file_types=("PDF (*.pdf)",))
+        picked = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            directory=str(src.parent),
+            save_filename=src.stem + "_edited.pdf",
+            file_types=("PDF (*.pdf)",),
+        )
         if not picked:
             return None
         out = picked if isinstance(picked, str) else picked[0]
@@ -152,7 +180,7 @@ class Api:
 
 
 def main():
-    port = int(os.environ.get("PDFFIX_PORT", 0))  # 0 = any free port, so two copies never collide
+    port = int(os.environ.get("PDFFIX_PORT", 0))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     if "--headless" in sys.argv:
@@ -163,27 +191,32 @@ def main():
     import webview
     test_out = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--selftest=")), None)
     api = Api()
-    window = webview.create_window(TITLE, url, js_api=api, width=1400, height=900, min_size=(900, 600),
-                                   background_color="#F4F1EA", hidden=bool(test_out))
-    api._window = window  # underscore: pywebview must not expose the window object to the page
+    window = webview.create_window(
+        TITLE, url, js_api=api, width=1400, height=900, min_size=(900, 600),
+        background_color="#F4F1EA", hidden=bool(test_out),
+    )
+    api._window = window
 
     def on_closing():
         if unsaved():
             return window.create_confirmation_dialog(
-                TITLE, "فيه تعديلات ما انحفظت.\n\nOK: سكّر بدون حفظ\nCancel: ارجع للتطبيق")
+                TITLE, "فيه تعديلات ما انحفظت.\n\nOK: سكّر بدون حفظ\nCancel: ارجع للتطبيق"
+            )
         return True
 
     window.events.closing += on_closing
-    if test_out:  # hidden window: check the page and the native bridge load, write the result, quit
+    if test_out:
         def selftest():
             import time
             ok = {}
             for _ in range(60):
                 time.sleep(0.5)
                 try:
-                    ok = window.evaluate_js("({title: document.title, api: !!(window.pywebview && window.pywebview.api"
-                                            " && window.pywebview.api.open_file && window.pywebview.api.save_file),"
-                                            " open: !!document.getElementById('picker')})")
+                    ok = window.evaluate_js(
+                        "({title: document.title, api: !!(window.pywebview && window.pywebview.api"
+                        " && window.pywebview.api.open_file && window.pywebview.api.save_file),"
+                        " open: !!document.getElementById('picker')})"
+                    )
                     if ok and ok.get("api"):
                         break
                 except Exception as e:
