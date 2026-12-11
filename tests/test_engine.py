@@ -370,6 +370,70 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(any("\ufffd" in t for t in texts))
         self.assertTrue(all(w["fs"] == 13.0 for w in info["words"]))
 
+    def test_close_mode_multi_tm_ops_no_split_word(self):
+        # Line split across two independent Tm ops; an adjacent word spans the Tm boundary.
+        # Deleting an earlier word in RTL close mode must shift the left Tm op in lockstep so no split/hole occurs.
+        doc = fitz.open()
+        page = doc.new_page(width=600, height=300)
+        fx = doc.get_new_xref()
+        widths = " ".join(["500"] * 96)
+        doc.update_object(fx, f"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 127 /Widths [{widths}]>>")
+        # Visual RTL line at y=200 (10pt Helvetica, 5pt/char):
+        # Op1 (x=100..135): "aa bbb" -> wait use Arabic AXt or ASCII letters? Use RTL test with AXtManalBold or Latin?
+        # Even simpler: test RTL with Arabic BaseFont AXtManalBold!
+        # Let's build a minimal AXt line with 2 Tm ops where 'كلمتان' spans op1('ان') + op2('كلمت') followed by ' تجربة انتهى' in op2:
+        tu_cmap = "\n".join([
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap",
+            "/CMapName /Adobe-Identity-UCS def /CMapType 2 def",
+            "1 begincodespacerange <0000> <FFFF> endcodespacerange",
+            "8 beginbfchar",
+            "<20> <0020>",
+            "<61> <0627>",
+            "<62> <0628>",
+            "<63> <062C>",
+            "<64> <062F>",
+            "<65> <0647>",
+            "<66> <0648>",
+            "<67> <064A>",
+            "endbfchar",
+            "endcmap CMapName currentdict /CMap defineresource pop end end",
+        ]).encode("ascii")
+        tx = doc.get_new_xref()
+        doc.update_object(tx, "<<>>")
+        doc.update_stream(tx, tu_cmap)
+        doc.update_object(fx, f"<</Type /Font /Subtype /Type1 /BaseFont /AAAAAA+AXtTest /Encoding /WinAnsiEncoding /FirstChar 0 /LastChar 255 /Widths [{' '.join(['500']*256)}] /ToUnicode {tx} 0 R>>")
+        doc.xref_set_key(page.xref, "Resources", f"<</Font <</F1 {fx} 0 R>>>>")
+        # op1 at x=100..130 (6 chars = 30pt @ 10pt): "abc de" -> right edge 130
+        # op2 at x=130..200 (14 chars = 70pt @ 10pt): "fg abcde abcde" -> joins "de" + "fg" into 1 word "gfed"!
+        stream = (
+            b"BT /F1 10 Tf "
+            b"1 0 0 1 100 200 Tm (abc de)Tj "
+            b"1 0 0 1 130 200 Tm (fg abcde abcde)Tj "
+            b"ET"
+        )
+        cx = doc.get_new_xref()
+        doc.update_object(cx, "<<>>")
+        doc.update_stream(cx, stream)
+        doc.xref_set_key(page.xref, "Contents", f"{cx} 0 R")
+
+        ed = engine.Editor(doc.tobytes())
+        ws = ed.words(0)
+        # Words RTL->logical: [op2 right, op2 mid -> delete, op1+op2 merged ('يوهد'), op1 left]
+        self.assertEqual(len(ws), 4)
+        self.assertEqual(ws[1].text, "يوهد")
+        right_before = max(w.rect.x1 for w in ws)
+        # Delete op2's middle word wid=2 in close mode:
+        ed.edit(0, 2, None, mode="close")
+        ws_after = ed.words(0)
+        self.assertEqual(len(ws_after), 3)
+        self.assertIn("يوهد", [w.text for w in ws_after])
+        right_after = max(w.rect.x1 for w in ws_after)
+        self.assertAlmostEqual(right_before, right_after, delta=0.5)
+        r_merged = next(w.rect for w in ws_after if w.text == "يوهد")
+        r_right = max(ws_after, key=lambda w: w.rect.x1).rect
+        self.assertLess(r_right.x0 - r_merged.x1, 8.0)
+        self.assertEqual(ed.problems(), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

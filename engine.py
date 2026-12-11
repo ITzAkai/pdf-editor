@@ -678,7 +678,7 @@ def parse_cmap(data):
 
 # ---------------------------------------------------------------- text interpretation
 class TextOp:
-    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "eff_fs", "tm_xscale", "tc", "tw", "th", "items", "baseline_y", "is_rtl", "actual_text")
+    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "eff_fs", "tm_xscale", "tc", "tw", "th", "items", "baseline_y", "is_rtl", "actual_text", "owns_pos")
 
 
 class Word:
@@ -815,6 +815,7 @@ class Editor:
         gs = dict(ctm=ctm, font=None, fs=0, tc=0, tw=0, th=1, tl=0, rise=0)
         stack, tm, tlm = [], fitz.Matrix(1, 0, 0, 1, 0, 0), fitz.Matrix(1, 0, 0, 1, 0, 0)
         mc_stack = []
+        pos_dirty = True
         for op, a, s, e in operations(self.buf(src)):
             try:
                 if op == "q":
@@ -837,6 +838,7 @@ class Editor:
                     gs["ctm"] = fitz.Matrix(*a) * gs["ctm"]
                 elif op == "BT":
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, 0)
+                    pos_dirty = True
                 elif op == "Tf" and len(a) == 2:
                     gs["font"] = self.font(fnames[a[0]]) if a[0] in fnames else None
                     gs["fs"] = a[1]
@@ -848,17 +850,22 @@ class Editor:
                     if op == "TD":
                         gs["tl"] = -a[1]
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, a[0], a[1]) * tlm
+                    pos_dirty = True
                 elif op == "Tm" and len(a) == 6:
                     tm = tlm = fitz.Matrix(*a)
+                    pos_dirty = True
                 elif op == "T*":
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, -gs["tl"]) * tlm
+                    pos_dirty = True
                 elif op in ("Tj", "TJ", "'", '"') and a:
                     if op in ("'", '"'):
                         if op == '"' and len(a) == 3:
                             gs["tw"], gs["tc"] = a[0], a[1]
                         tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, -gs["tl"]) * tlm
+                        pos_dirty = True
                     active_at = next((x for x in reversed(mc_stack) if x), "")
-                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out, active_at)
+                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out, active_at, pos_dirty)
+                    pos_dirty = False
                 elif op == "Do" and a and a[0] in forms[owner]:
                     fx = forms[owner][a[0]]
                     used_srcs.add(("x", fx))
@@ -868,7 +875,7 @@ class Editor:
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
 
-    def _show(self, src, kind, a, s, e, gs, tm, to_page, out, actual_text=""):
+    def _show(self, src, kind, a, s, e, gs, tm, to_page, out, actual_text="", owns_pos=True):
         font, fs, th = gs["font"], gs["fs"], gs["th"]
         arr = a[-1] if kind == "TJ" else [a[-1]]
         if not isinstance(arr, list):
@@ -878,6 +885,7 @@ class Editor:
         t.args = a[:2] if kind == '"' else []
         t.font, t.fs, t.tc, t.tw, t.th, t.items = font, fs, gs["tc"], gs["tw"], th, []
         t.actual_text = actual_text
+        t.owns_pos = owns_pos
         m_full = fitz.Matrix(fs * th, 0, 0, fs, 0, 0) * tm * gs["ctm"] * to_page
         t.eff_fs = math.hypot(m_full.c, m_full.d) or abs(fs)
         denom = abs(fs * th)
@@ -921,14 +929,16 @@ class Editor:
         # Find nearest previous and next non-space glyphs in this op to check true visual gap.
         prev_g = next((items[j] for j in range(k_idx - 1, -1, -1) if items[j][0] == "g"), None)
         next_g = next((items[j] for j in range(k_idx + 1, len(items)) if items[j][0] == "g"), None)
-        if prev_g and next_g:
-            if is_space(op, prev_g) or is_space(op, next_g):
-                return True
-            gap_pts = _rect_gap_pts(prev_g[3], next_g[3])
-            eff_fs = max(op.fs * abs(op.th), 1.0)
-            # Inside Arabic cursive words, kerns align adjacent touching glyphs (gap < 0.12*fs).
-            if gap_pts < 0.12 * eff_fs and -kv < max(550.0, 1.3 * sw):
-                return False
+        if not prev_g or not next_g:
+            # Leading/trailing positioning kern before first glyph or after last glyph is never an inter-word space.
+            return False
+        if is_space(op, prev_g) or is_space(op, next_g):
+            return True
+        gap_pts = _rect_gap_pts(prev_g[3], next_g[3])
+        eff_fs = max(op.fs * abs(op.th), 1.0)
+        # Inside Arabic cursive words, kerns align adjacent touching glyphs (gap < 0.12*fs).
+        if gap_pts < 0.12 * eff_fs and -kv < max(550.0, 1.3 * sw):
+            return False
         return True
 
     # -- words
@@ -1355,14 +1365,21 @@ class Editor:
             if id(op) not in op_items_map:
                 op_items_map[id(op)] = [list(it) for it in op.items]
 
-        primary_op, plo, phi = w.op, w.lo, w.hi
-        primary_items = op_items_map[id(primary_op)]
+        segs_lr = sorted(
+            w.segs,
+            key=lambda s: min((it[3].x0 for it in s[0].items[s[1]:s[2] + 1] if it[0] == "g"), default=0.0),
+        )
+        # Prefer putting new_items into the leftmost segment if it uses the same font, so multi-op words
+        # keep trailing segments cleanly anchored without splitting neighboring text ops.
+        anchor_op = segs_lr[0][0] if (segs_lr and segs_lr[0][0].font is w.op.font) else w.op
+        primary_op = anchor_op
         if id(primary_op) not in {id(o) for o in line_ops}:
             line_ops.append(primary_op)
 
         # Compute old width across all segments of the word in page points.
         old_pts = 0.0
         seg_ranges = {}
+        seg_pts_map = {}
         for seg_op, slo, shi in w.segs:
             sitems = op_items_map[id(seg_op)]
             if new_text is None and seg_op is primary_op:
@@ -1373,7 +1390,9 @@ class Editor:
                     slo = left[-1]
                 elif right and is_space(seg_op, sitems[right[0]]):
                     shi = right[0]
-            old_pts += units(seg_op, sitems[slo:shi + 1]) * _op_scale_pts(seg_op)
+            s_pts = units(seg_op, sitems[slo:shi + 1]) * _op_scale_pts(seg_op)
+            old_pts += s_pts
+            seg_pts_map[id(seg_op)] = s_pts
             seg_ranges[id(seg_op)] = (seg_op, slo, shi)
 
         if new_text is None:
@@ -1399,15 +1418,20 @@ class Editor:
         new_pts = units(primary_op, new_items) * _op_scale_pts(primary_op)
         delta_pts = new_pts - old_pts
 
-        # Apply replacements to every segment (primary gets new_items, secondary segments cleared).
-        # Order segments cleanly for multi-segment edits.
-        plo_final, phi_final = seg_ranges[id(primary_op)][1], seg_ranges[id(primary_op)][2]
+        # Replace primary segment with new_items; clear secondary segments while pinning any right-side ink.
+        plo_final = seg_ranges[id(primary_op)][1]
         for seg_id, (seg_op, slo, shi) in seg_ranges.items():
             sitems = op_items_map[seg_id]
-            repl = new_items if seg_op is primary_op else []
-            sitems[slo:shi + 1] = repl
+            if seg_op is primary_op:
+                sitems[slo:shi + 1] = new_items
+            else:
+                has_right_ink = any(it[0] == "g" and not is_space(seg_op, it) for it in sitems[shi + 1:])
+                scale = _op_scale_pts(seg_op)
+                repl = [["k", -seg_pts_map[seg_id] / scale]] if (has_right_ink and scale > 0 and abs(seg_pts_map[seg_id]) > 0.01) else []
+                sitems[slo:shi + 1] = repl
 
         note = ""
+        is_rtl = bool(ARABIC.search(w.text) or primary_op.is_rtl)
         if abs(delta_pts) > 0.01:
             if mode == "spread":
                 leftover_pts, spread_note = self._spread_line_gaps(line_ops, op_items_map, delta_pts, primary_op)
@@ -1415,8 +1439,7 @@ class Editor:
                 if abs(leftover_pts) > 0.01:
                     self._apply_edge_shift(line_ops, op_items_map, primary_op, plo_final, leftover_pts, pull_rtl=w.op.is_rtl)
             elif mode == "close":
-                # Pull neighboring text neatly with 0 gap hole: keep RTL right margin or LTR left margin fixed.
-                self._apply_close_shift(line_ops, op_items_map, primary_op, plo_final, delta_pts, is_rtl=bool(ARABIC.search(w.text) or primary_op.is_rtl))
+                self._apply_close_shift(line_ops, op_items_map, primary_op, plo_final, delta_pts, is_rtl=is_rtl, leftmost_op=segs_lr[0][0], rightmost_op=segs_lr[-1][0])
             else:  # "keep"
                 scale = _op_scale_pts(primary_op)
                 if scale > 0:
@@ -1459,26 +1482,32 @@ class Editor:
         self._recompute_touched()
         return note
 
-    def _apply_close_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, is_rtl):
+    def _apply_close_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, is_rtl, leftmost_op=None, rightmost_op=None):
         """Pull text on `line_ops` without leaving a gap hole: flush-right for RTL, flush-left for LTR."""
         if not is_rtl:
-            # LTR: nothing to insert at `plo`; trailing text naturally pulls left to close the gap.
+            # LTR: suffix inside `primary_op` pulls left automatically; shift any trailing positioned ops in `line_ops`.
+            r_op = rightmost_op or primary_op
+            r_idx = next((i for i, op in enumerate(line_ops) if op is r_op), len(line_ops) - 1)
+            for op in line_ops[r_idx + 1:]:
+                if getattr(op, "owns_pos", True):
+                    scale = _op_scale_pts(op)
+                    if scale > 0:
+                        op_items_map[id(op)].insert(0, ["k", -delta_pts / scale])
             return
-        # RTL: shift text to the left of the deleted/edited word right by `delta_pts` so the
-        # right margin stays flush-right AND no giant gap remains at `plo`.
+        # RTL: keep right margin fixed and shift all text left of the edited word rightward by `delta_pts`.
+        l_op = leftmost_op or primary_op
+        l_idx = next((i for i, op in enumerate(line_ops) if op is l_op), 0)
         p_items = op_items_map[id(primary_op)]
         has_left_ink = any(it[0] == "g" and not is_space(primary_op, it) for it in p_items[:plo])
         if has_left_ink:
             scale = _op_scale_pts(primary_op)
             if scale > 0:
                 p_items.insert(0, ["k", delta_pts / scale])
-            return
-        # If the edited word was at the left edge of `primary_op`, shift the immediate left op in this column.
-        idx = next((i for i, op in enumerate(line_ops) if op is primary_op), 0)
-        target_op = line_ops[idx - 1] if idx > 0 else primary_op
-        scale = _op_scale_pts(target_op)
-        if scale > 0:
-            op_items_map[id(target_op)].insert(0, ["k", delta_pts / scale])
+        for op in line_ops[:l_idx]:
+            if getattr(op, "owns_pos", True):
+                scale = _op_scale_pts(op)
+                if scale > 0:
+                    op_items_map[id(op)].insert(0, ["k", delta_pts / scale])
 
     def _apply_edge_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, pull_rtl):
         """Apply remaining offset cleanly at line edge (RTL) or word boundary."""
