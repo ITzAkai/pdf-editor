@@ -1243,11 +1243,15 @@ class Editor:
         wy = w.op.baseline_y
         efs = getattr(w.op, "eff_fs", w.op.fs)
         tol = max(0.4 * efs, 2.0)
-        gutter = max(2.2 * efs, 20.0)
+        # Column gutters in multi-column layouts start around ~0.8*fs (10-12pt at 13pt), whereas
+        # intra-column justified word gaps stay under ~0.65*fs; measure ink bounds ignoring leading/trailing spaces.
+        gutter = max(0.75 * efs, 9.0)
         row = []
         for op in self.ops(pno):
             if abs(op.baseline_y - wy) <= tol:
-                rects = [it[3] for it in op.items if it[0] == "g"]
+                rects = [it[3] for it in op.items if it[0] == "g" and not is_space(op, it)]
+                if not rects:
+                    rects = [it[3] for it in op.items if it[0] == "g"]
                 if not rects:
                     continue
                 x0 = min(r.x0 for r in rects)

@@ -445,6 +445,32 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(right_before, max(w.rect.x1 for w in ws_sp), delta=0.5)
         self.assertEqual(ed.problems(), [])
 
+        # Narrow 12pt newspaper column gutter at 13pt font must NOT cross into adjacent columns.
+        doc2 = fitz.open()
+        p2 = doc2.new_page(width=600, height=300)
+        cx2 = doc2.get_new_xref()
+        doc2.update_object(cx2, "<<>>")
+        # Col A at x=100..150, 12pt gutter (150..162), Col B at x=162..262 (at Tf=1, Tm=13 -> width = 500/1000*13 = 6.5pt/char)
+        stream2 = (
+            b"BT /F1 1 Tf "
+            b"13 0 0 13 100 200 Tm (abc de)Tj "
+            b"13 0 0 13 162 200 Tm (fg abcdef)Tj "
+            b"ET"
+        )
+        doc2.update_stream(cx2, stream2)
+        fx2 = doc2.get_new_xref()
+        doc2.update_object(fx2, f"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 127 /Widths [{' '.join(['500']*96)}]>>")
+        doc2.xref_set_key(p2.xref, "Resources", f"<</Font <</F1 {fx2} 0 R>>>>")
+        doc2.xref_set_key(p2.xref, "Contents", f"{cx2} 0 R")
+        ed2 = engine.Editor(doc2.tobytes())
+        ws2 = ed2.words(0)
+        colA_before = [(w.text, round(w.rect.x0, 2), round(w.rect.x1, 2)) for w in ws2 if w.rect.x1 < 155]
+        # Delete first word in Col B in spread & close mode; Col A must not shift at all!
+        colB_id = next(i for i, w in enumerate(ws2) if w.rect.x0 >= 160)
+        ed2.edit(0, colB_id, None, mode="close")
+        colA_after = [(w.text, round(w.rect.x0, 2), round(w.rect.x1, 2)) for w in ed2.words(0) if w.rect.x1 < 155]
+        self.assertEqual(colA_before, colA_after)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
