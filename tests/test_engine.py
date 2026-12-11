@@ -514,6 +514,20 @@ class EngineTests(unittest.TestCase):
         ed.undo()
         self.assertIn("معرض", [w.text for w in ed.words(0)])
 
+        # Also test edit_native_group preserving exact original PDF font (`__orig__`) with spacing & Y/leading shifts
+        ed.edit_native_group(
+            0, p0["word_ids"],
+            dx=-5.0, dy=4.0, leading_delta=3.0, wgap_delta=2.0,
+        )
+        self.assertEqual(ed.problems(), [])
+        ws_nat = ed.words(0)
+        self.assertIn("معرض", [w.text for w in ws_nat])
+        # Original line 1 moved down ~4pt and line 2 moved down ~7pt -> increased leading!
+        y0_before = info["lines"][0]["baseline"]
+        y1_before = info["lines"][1]["baseline"]
+        info_nat = ed.page_info(0)
+        self.assertGreater(info_nat["lines"][1]["baseline"] - info_nat["lines"][0]["baseline"], (y1_before - y0_before) + 1.5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

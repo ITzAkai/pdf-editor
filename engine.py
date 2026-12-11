@@ -5,6 +5,7 @@ the file stays byte-for-byte as it was. Arabic is shaped (initial/medial/final
 forms, lam-alef with optional diacritics) and laid out right-to-left before it
 is written.
 """
+import difflib
 import io
 import math
 import os
@@ -678,7 +679,7 @@ def parse_cmap(data):
 
 # ---------------------------------------------------------------- text interpretation
 class TextOp:
-    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "eff_fs", "tm_xscale", "tc", "tw", "th", "items", "baseline_y", "is_rtl", "actual_text", "owns_pos")
+    __slots__ = ("src", "start", "end", "kind", "args", "font", "fs", "eff_fs", "tm_xscale", "tc", "tw", "th", "items", "baseline_y", "is_rtl", "actual_text", "owns_pos", "pos_cmd", "user_to_page", "bt_id")
 
 
 class Word:
@@ -901,6 +902,8 @@ class Editor:
         stack, tm, tlm = [], fitz.Matrix(1, 0, 0, 1, 0, 0), fitz.Matrix(1, 0, 0, 1, 0, 0)
         mc_stack = []
         pos_dirty = True
+        last_pos = None
+        bt_id = 0
         for op, a, s, e in operations(self.buf(src)):
             try:
                 if op == "q":
@@ -924,6 +927,8 @@ class Editor:
                 elif op == "BT":
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, 0)
                     pos_dirty = True
+                    bt_id += 1
+                    last_pos = ("BT", [], s, e)
                 elif op == "Tf" and len(a) == 2:
                     gs["font"] = self.font(fnames[a[0]]) if a[0] in fnames else None
                     gs["fs"] = a[1]
@@ -936,9 +941,11 @@ class Editor:
                         gs["tl"] = -a[1]
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, a[0], a[1]) * tlm
                     pos_dirty = True
+                    last_pos = (op, list(a), s, e)
                 elif op == "Tm" and len(a) == 6:
                     tm = tlm = fitz.Matrix(*a)
                     pos_dirty = True
+                    last_pos = ("Tm", list(a), s, e)
                 elif op == "T*":
                     tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, -gs["tl"]) * tlm
                     pos_dirty = True
@@ -949,8 +956,9 @@ class Editor:
                         tm = tlm = fitz.Matrix(1, 0, 0, 1, 0, -gs["tl"]) * tlm
                         pos_dirty = True
                     active_at = next((x for x in reversed(mc_stack) if x), "")
-                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out, active_at, pos_dirty)
+                    tm = self._show(src, op, a, s, e, gs, tm, to_page, out, active_at, pos_dirty, last_pos, bt_id)
                     pos_dirty = False
+                    last_pos = None
                 elif op == "Do" and a and a[0] in forms[owner]:
                     fx = forms[owner][a[0]]
                     used_srcs.add(("x", fx))
@@ -960,7 +968,7 @@ class Editor:
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
 
-    def _show(self, src, kind, a, s, e, gs, tm, to_page, out, actual_text="", owns_pos=True):
+    def _show(self, src, kind, a, s, e, gs, tm, to_page, out, actual_text="", owns_pos=True, pos_cmd=None, bt_id=0):
         font, fs, th = gs["font"], gs["fs"], gs["th"]
         arr = a[-1] if kind == "TJ" else [a[-1]]
         if not isinstance(arr, list):
@@ -971,6 +979,9 @@ class Editor:
         t.font, t.fs, t.tc, t.tw, t.th, t.items = font, fs, gs["tc"], gs["tw"], th, []
         t.actual_text = actual_text
         t.owns_pos = owns_pos
+        t.pos_cmd = pos_cmd
+        t.user_to_page = gs["ctm"] * to_page
+        t.bt_id = bt_id
         m_full = fitz.Matrix(fs * th, 0, 0, fs, 0, 0) * tm * gs["ctm"] * to_page
         t.eff_fs = math.hypot(m_full.c, m_full.d) or abs(fs)
         denom = abs(fs * th)
@@ -1835,6 +1846,252 @@ class Editor:
         self._recompute_touched()
         overflow = (start_y + len(lines_layout) * lh) > (box_rect.y1 + dy + lh * 0.5)
         return {"ok": True, "lines": len(lines_layout), "overflow": overflow}
+
+    def edit_native_group(
+        self,
+        pno,
+        word_ids,
+        text=None,
+        orig_text=None,
+        dx=0.0,
+        dy=0.0,
+        leading_delta=0.0,
+        wgap_delta=0.0,
+        align=None,
+    ):
+        """Edit spacing, X/Y offset, leading, or words on a grouped block while keeping the original PDF font."""
+        if not 0 <= pno < len(self.doc):
+            raise EditError("الصفحة غير موجودة")
+        words = self.words(pno)
+        valid_ids = sorted({int(i) for i in (word_ids or []) if 0 <= int(i) < len(words)})
+        if not valid_ids:
+            raise EditError("اختر سطر أو فقرة أولاً")
+
+        page = self.doc[pno]
+        rot = page.rotation_matrix
+        target_set = set(valid_ids)
+        # Cluster selected words into reading-order lines.
+        selected_lines = []
+        for wid in valid_ids:
+            w = words[wid]
+            r = w.rect * rot
+            ymid = (r.y0 + r.y1) / 2.0
+            efs = float(getattr(w.op, "eff_fs", w.op.fs) or r.height)
+            placed = False
+            for ln in selected_lines:
+                if abs(ln["ymid"] - ymid) <= 0.45 * max(ln["efs"], efs):
+                    ln["wids"].append(wid)
+                    placed = True
+                    break
+            if not placed:
+                selected_lines.append({"ymid": ymid, "efs": efs, "wids": [wid]})
+        selected_lines.sort(key=lambda ln: ln["ymid"])
+        for ln in selected_lines:
+            is_rtl_ln = any(ARABIC.search(words[i].text) for i in ln["wids"])
+            ln["is_rtl"] = is_rtl_ln
+            ln["wids"].sort(key=lambda i: (words[i].rect * rot).x0, reverse=is_rtl_ln)
+
+        dx, dy = float(dx or 0.0), float(dy or 0.0)
+        leading_delta = float(leading_delta or 0.0)
+        wgap_delta = float(wgap_delta or 0.0)
+
+        new_lines = None
+        if text is not None and orig_text is not None and text.strip() != orig_text.strip():
+            new_lines = [s.strip() for s in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+            while len(new_lines) < len(selected_lines):
+                new_lines.append("")
+
+        # Collect all TextOps to mutate across stream patches
+        op_items_map = {}
+        patches_by_src = defaultdict(list)  # src -> [(start, end, replacement_bytes)]
+
+        # 1. Per-line word edits + word-spacing delta + horizontal X shift / alignment
+        for li, ln in enumerate(selected_lines):
+            wids_ln = ln["wids"]
+            is_rtl = ln["is_rtl"]
+            rep_w = words[wids_ln[0]]
+            line_ops = self._line_ops(pno, rep_w)
+            for op in line_ops:
+                if id(op) not in op_items_map:
+                    op_items_map[id(op)] = [list(it) for it in op.items]
+            for wid in wids_ln:
+                for op, _, _ in words[wid].segs:
+                    if id(op) not in op_items_map:
+                        op_items_map[id(op)] = [list(it) for it in op.items]
+
+            # Apply line word-level diff if line text changed
+            line_changed = False
+            if new_lines is not None:
+                # If extra trailing lines were typed onto the last line, fold into last line.
+                target_str = (
+                    " ".join(new_lines[li:]) if (li == len(selected_lines) - 1 and len(new_lines) > len(selected_lines))
+                    else new_lines[li]
+                )
+                old_toks = [words[i].text for i in wids_ln]
+                new_toks = [t for t in target_str.split() if t]
+                if old_toks != new_toks:
+                    line_changed = True
+                    sm = difflib.SequenceMatcher(None, old_toks, new_toks)
+                    # Build replacement ranges for words on this line before mutating op_items_map
+                    word_repls = {}  # wid -> new_word_text_or_None (None = delete)
+                    append_tail = {}  # wid -> extra words string
+                    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                        if tag == "equal":
+                            continue
+                        if tag == "delete":
+                            for k in range(i1, i2):
+                                word_repls[wids_ln[k]] = None
+                        elif tag == "replace":
+                            repl_txt = " ".join(new_toks[j1:j2])
+                            word_repls[wids_ln[i1]] = repl_txt
+                            for k in range(i1 + 1, i2):
+                                word_repls[wids_ln[k]] = None
+                        elif tag == "insert":
+                            ins_txt = " ".join(new_toks[j1:j2])
+                            anchor_k = max(0, i1 - 1) if i1 > 0 else 0
+                            if wids_ln[anchor_k] in word_repls and word_repls[wids_ln[anchor_k]]:
+                                word_repls[wids_ln[anchor_k]] += " " + ins_txt
+                            else:
+                                append_tail[wids_ln[anchor_k]] = (
+                                    (old_toks[anchor_k] + " " + ins_txt) if i1 > 0 else (ins_txt + " " + old_toks[0])
+                                )
+                    for wid_a, merged_txt in append_tail.items():
+                        word_repls.setdefault(wid_a, merged_txt)
+
+                    # Apply per-word edits sorted reverse within each op so indices stay valid!
+                    seg_edits = []  # (seg_op, slo, shi, repl_items)
+                    for wid_k, repl_val in word_repls.items():
+                        wk = words[wid_k]
+                        segs_lr = sorted(wk.segs, key=lambda s: min((it[3].x0 for it in s[0].items[s[1]:s[2] + 1] if it[0] == "g"), default=0.0))
+                        anchor_op = segs_lr[0][0] if (segs_lr and segs_lr[0][0].font is wk.op.font) else wk.op
+                        if repl_val is None:
+                            new_it = []
+                        else:
+                            new_it, missing = self.encode(anchor_op.font, repl_val)
+                            if missing:
+                                self.ensure_all_learned()
+                                new_it, missing = self.encode(anchor_op.font, repl_val)
+                            if missing:
+                                letters = "، ".join(dict.fromkeys(missing))
+                                raise EditError(
+                                    f"هذي الحروف مو موجودة في خط الملف: {letters}\n"
+                                    "تقدر تغيّر الخط من القائمة عشان يقبل أي حرف جديد."
+                                )
+                        for seg_op, slo, shi in wk.segs:
+                            sitems = op_items_map[id(seg_op)]
+                            if repl_val is None and seg_op is anchor_op:
+                                gidx = [ii for ii, it in enumerate(sitems) if it[0] == "g"]
+                                left = [ii for ii in gidx if ii < slo]
+                                right = [ii for ii in gidx if ii > shi]
+                                if left and is_space(seg_op, sitems[left[-1]]):
+                                    slo = left[-1]
+                                elif right and is_space(seg_op, sitems[right[0]]):
+                                    shi = right[0]
+                            seg_edits.append((seg_op, slo, shi, new_it if seg_op is anchor_op else []))
+
+                    # Sort reverse by segment start index per op
+                    for seg_op, slo, shi, repl_it in sorted(seg_edits, key=lambda x: (id(x[0]), x[1]), reverse=True):
+                        op_items_map[id(seg_op)][slo:shi + 1] = repl_it
+
+            # Adjust inter-word space gaps across ops in this line when wgap_delta != 0
+            if abs(wgap_delta) > 0.01:
+                for op in line_ops:
+                    items = op_items_map[id(op)]
+                    scale = _op_scale_pts(op)
+                    if scale <= 0:
+                        continue
+                    ink = [ii for ii, it in enumerate(items) if it[0] == "g" and not is_space(op, it)]
+                    if not ink:
+                        continue
+                    lo_i, hi_i = ink[0], ink[-1]
+                    locs = []
+                    for ii in range(lo_i + 1, hi_i):
+                        it = items[ii]
+                        if is_space(op, it):
+                            locs.append((ii, True))
+                        elif it[0] == "k" and -it[1] > max(200.0, 0.45 * _font_space_width(op.font)):
+                            prev_g = items[ii - 1][0] == "g" and not is_space(op, items[ii - 1])
+                            next_g = ii + 1 < len(items) and items[ii + 1][0] == "g" and not is_space(op, items[ii + 1])
+                            if prev_g and next_g:
+                                locs.append((ii, False))
+                    du = -wgap_delta / scale
+                    for ii, is_gl in reversed(locs):
+                        if is_gl:
+                            items.insert(ii + 1, ["k", du])
+                        else:
+                            items[ii][1] += du
+
+            # Maintain alignment across line_ops when line width changed (`justify`/`right`/`left` align)
+            if line_changed or abs(wgap_delta) > 0.01:
+                eff_align_rtl = (align in ("right", "justify")) if align in ("right", "left", "justify") else is_rtl
+                self._align_line_ops(line_ops, op_items_map, is_rtl=eff_align_rtl)
+
+            # Horizontal X offset across the whole group line
+            if abs(dx) > 0.01:
+                for op in line_ops:
+                    if getattr(op, "owns_pos", True):
+                        scale = _op_scale_pts(op)
+                        if scale > 0:
+                            op_items_map[id(op)].insert(0, ["k", -dx / scale])
+
+            # Vertical Y + per-line leading shift
+            v_shift = dy + li * leading_delta
+            if abs(v_shift) > 0.01:
+                ln_ops_seen = set()
+                for op in line_ops:
+                    pc = getattr(op, "pos_cmd", None)
+                    if not pc or (id(op.src), pc[2], pc[3]) in ln_ops_seen:
+                        continue
+                    ln_ops_seen.add((id(op.src), pc[2], pc[3]))
+                    mat = getattr(op, "user_to_page", None)
+                    if mat is None:
+                        continue
+                    lin = fitz.Matrix(mat.a, mat.b, mat.c, mat.d, 0, 0)
+                    try:
+                        inv = ~lin
+                    except Exception:
+                        continue
+                    vec = fitz.Point(0, v_shift) * inv
+                    cmd, args, ps, pe = pc
+                    if cmd == "Tm" and len(args) == 6:
+                        new_args = list(args)
+                        new_args[4] += vec.x
+                        new_args[5] += vec.y
+                        repl_b = (" ".join(num(v) for v in new_args) + " Tm").encode()
+                        patches_by_src[op.src].append((ps, pe, repl_b))
+                    elif cmd in ("Td", "TD") and len(args) == 2:
+                        repl_b = (f"{num(args[0] + vec.x)} {num(args[1] + vec.y)} {cmd}").encode()
+                        patches_by_src[op.src].append((ps, pe, repl_b))
+                    elif cmd == "BT":
+                        repl_b = (f"BT 1 0 0 1 {num(vec.x)} {num(vec.y)} Tm").encode()
+                        patches_by_src[op.src].append((ps, pe, repl_b))
+
+        # Collect item mutations into patches_by_src cleanly
+        for op in self.ops(pno):
+            if id(op) in op_items_map and op_items_map[id(op)] != op.items:
+                patches_by_src[op.src].append((op.start, op.end, serialize(op, op_items_map[id(op)])))
+
+        if not patches_by_src:
+            return {"ok": True, "lines": len(selected_lines), "note": "ما تغيّر شي"}
+
+        snapshot = []
+        affected_pages = {pno}
+        for src, plist in patches_by_src.items():
+            old_buf = self.buf(src)
+            snapshot.append((src, old_buf))
+            affected_pages.update(p - 1 for p in self._source_shared_pages(src))
+            buf_new = old_buf
+            # Deduplicate identical byte ranges before reverse splicing
+            uniq = {(s, e): rep for s, e, rep in plist}
+            for (ps, pe), rep in sorted(uniq.items(), key=lambda kv: kv[0][0], reverse=True):
+                buf_new = buf_new[:ps] + b" " + rep + b" " + buf_new[pe:]
+            self._write(src, buf_new)
+
+        desc = f"تعديل فقرة ({len(selected_lines)} أسطر بالخط الأصلي)"
+        self.history.append({"kind": "stream", "writes": snapshot, "desc": desc, "pages": sorted(affected_pages)})
+        self.redo_stack.clear()
+        self._recompute_touched()
+        return {"ok": True, "lines": len(selected_lines), "note": "انعدّلت الفقرة بنفس الخط الأصلي"}
 
     def _apply_step(self, step, forward=True):
         if step["kind"] == "stream":

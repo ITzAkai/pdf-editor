@@ -161,19 +161,32 @@ class UIButtonsTests(unittest.TestCase):
                         break
                 results["save_ok"] = bool(sz and sz > 500)
 
-                # 13. Photoshop Paragraph mode (#modeParaBtn), live preview overlay & #psApplyBtn
+                # 13. Photoshop Paragraph mode (#modeParaBtn): keeps original font untouched on click!
                 win.evaluate_js("document.getElementById('modeParaBtn').click()")
                 time.sleep(0.15)
                 win.evaluate_js("document.querySelector('#boxes button')?.click()")
                 time.sleep(0.2)
                 results["ps_open"] = win.evaluate_js("!document.getElementById('psPanel').hidden")
+                results["ps_orig_default"] = win.evaluate_js("document.getElementById('psFont').value === '__orig__'")
+                results["ps_no_mask_on_click"] = win.evaluate_js("document.querySelectorAll('#psLayer .ps-mask').length === 0")
                 results["ps_overlay"] = win.evaluate_js("!!document.querySelector('#psLayer .ps-overlay')")
-                win.evaluate_js("document.getElementById('psWgapNum').value = '4.0'; document.getElementById('psWgapNum').dispatchEvent(new Event('input'))")
-                win.evaluate_js("document.getElementById('psText').value = 'فقرة معدلة بالكامل بنجاح'; document.getElementById('psText').dispatchEvent(new Event('input'))")
+                # 13a. Adjust word spacing with original font preserved (__orig__)
                 e_before_ps = win.evaluate_js("st.edits")
+                win.evaluate_js("document.getElementById('psWgapNum').value = '6.0'; document.getElementById('psWgapNum').dispatchEvent(new Event('input'))")
+                win.evaluate_js("document.getElementById('psApplyBtn').click()")
+                time.sleep(0.8)
+                results["ps_native_edits"] = win.evaluate_js("st.edits") - e_before_ps
+                # 13b. Explicitly pick a system font -> live mask & preview overlay activate
+                win.evaluate_js("document.querySelector('#boxes button')?.click()")
+                time.sleep(0.2)
+                win.evaluate_js("const s = document.getElementById('psFont'); if (s.options.length > 1) { s.selectedIndex = 1; s.dispatchEvent(new Event('change')); }")
+                time.sleep(0.15)
+                results["ps_reflow_mask"] = win.evaluate_js("document.querySelectorAll('#psLayer .ps-mask').length > 0")
+                win.evaluate_js("document.getElementById('psText').value = 'فقرة معدلة بالكامل بنجاح'; document.getElementById('psText').dispatchEvent(new Event('input'))")
+                e_before_reflow = win.evaluate_js("st.edits")
                 win.evaluate_js("document.getElementById('psApplyBtn').click()")
                 time.sleep(1.0)
-                results["ps_applied_edits"] = win.evaluate_js("st.edits") - e_before_ps
+                results["ps_applied_edits"] = win.evaluate_js("st.edits") - e_before_reflow
                 results["ps_msg"] = win.evaluate_js("document.getElementById('msg').textContent")
                 win.evaluate_js("document.getElementById('modeWordBtn').click()")
             except Exception as e:
@@ -217,7 +230,11 @@ class UIButtonsTests(unittest.TestCase):
         self.assertLess(zw_down, zw_up)
         self.assertTrue(results["save_ok"])
         self.assertTrue(results["ps_open"])
+        self.assertTrue(results["ps_orig_default"])
+        self.assertTrue(results["ps_no_mask_on_click"])
         self.assertTrue(results["ps_overlay"])
+        self.assertEqual(results["ps_native_edits"], 1)
+        self.assertTrue(results["ps_reflow_mask"])
         self.assertEqual(results["ps_applied_edits"], 1)
         self.assertIn("الفقرة", results["ps_msg"])
 

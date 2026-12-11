@@ -132,6 +132,24 @@ class Handler(BaseHTTPRequestHandler):
                     bg_fill=d.get("bg_fill", "transparent"),
                 )
                 return self.reply(200, res)
+            if url.path == "/edit_native_group":
+                try:
+                    res = ed.edit_native_group(
+                        d["page"],
+                        d["word_ids"],
+                        text=d.get("text"),
+                        orig_text=d.get("orig_text"),
+                        dx=d.get("dx", 0.0),
+                        dy=d.get("dy", 0.0),
+                        leading_delta=d.get("leading_delta", 0.0),
+                        wgap_delta=d.get("wgap_delta", 0.0),
+                        align=d.get("align"),
+                    )
+                    return self.reply(200, res)
+                except EditError as e:
+                    msg = str(e)
+                    code_flag = "missing_glyphs" if "مو موجودة في خط الملف" in msg else "error"
+                    return self.reply(400, {"error": msg, "code": code_flag})
             if url.path == "/undo":
                 return self.reply(200, {"page": ed.undo()})
             if url.path == "/redo":

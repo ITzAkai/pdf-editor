@@ -214,18 +214,23 @@
           <button data-align="center">وسط</button>
           <button data-align="left">يسار</button>
         </div>
-        <label class="ps-ctrl"><span>حجم الخط</span><input type="range" id="psSize" min="6" max="60" step="0.5"><input type="number" id="psSizeNum" min="4" max="144" step="0.5"></label>
         <label class="ps-ctrl"><span>تباعد الأسطر</span><input type="range" id="psLeading" min="6" max="80" step="0.5"><input type="number" id="psLeadingNum" min="4" max="200" step="0.5"></label>
-        <label class="ps-ctrl"><span>تباعد الكلمات</span><input type="range" id="psWgap" min="-1" max="25" step="0.2"><input type="number" id="psWgapNum" min="-2" max="60" step="0.2"></label>
-        <label class="ps-ctrl"><span>عرض الصندوق</span><input type="range" id="psDw" min="-150" max="250" step="1"><input type="number" id="psDwNum" min="-300" max="500" step="1"></label>
+        <label class="ps-ctrl"><span>تباعد الكلمات</span><input type="range" id="psWgap" min="-2" max="25" step="0.2"><input type="number" id="psWgapNum" min="-5" max="60" step="0.2"></label>
         <label class="ps-ctrl"><span>إزاحة أفقية X</span><input type="range" id="psDx" min="-150" max="150" step="0.5"><input type="number" id="psDxNum" min="-400" max="400" step="0.5"></label>
         <label class="ps-ctrl"><span>إزاحة عمودية Y</span><input type="range" id="psDy" min="-150" max="150" step="0.5"><input type="number" id="psDyNum" min="-400" max="400" step="0.5"></label>
-        <div class="ps-row" style="justify-content:space-between; font-size:12.5px">
-          <label style="display:flex; gap:5px; align-items:center; cursor:pointer"><input type="checkbox" id="psLive" checked> معاينة حية</label>
-          <select id="psBg" style="flex:0 1 auto; font-size:12px; padding:2px 6px">
-            <option value="transparent">خلفية شفافة (تحفظ الأصل)</option>
-            <option value="#ffffff">خلفية بيضاء</option>
-          </select>
+        <div id="psReflowOnly" class="ps-grid" style="margin-top:0" hidden>
+          <label class="ps-ctrl"><span>حجم الخط</span><input type="range" id="psSize" min="6" max="60" step="0.5"><input type="number" id="psSizeNum" min="4" max="144" step="0.5"></label>
+          <label class="ps-ctrl"><span>عرض الصندوق</span><input type="range" id="psDw" min="-150" max="250" step="1"><input type="number" id="psDwNum" min="-300" max="500" step="1"></label>
+          <div class="ps-row" style="justify-content:space-between; font-size:12.5px">
+            <label style="display:flex; gap:5px; align-items:center; cursor:pointer"><input type="checkbox" id="psLive" checked> معاينة حية</label>
+            <select id="psBg" style="flex:0 1 auto; font-size:12px; padding:2px 6px">
+              <option value="transparent">خلفية شفافة (تحفظ الأصل)</option>
+              <option value="#ffffff">خلفية بيضاء</option>
+            </select>
+          </div>
+        </div>
+        <div id="psFallbackBox" hidden>
+          <button id="psFallbackBtn" class="warn" style="width:100%">استخدم خط نظام بديل لرسم الحروف الناقصة</button>
         </div>
         <div class="row" style="margin-top:4px">
           <button id="psApplyBtn" class="primary" style="flex:1">تطبيق على الملف (Ctrl+Enter)</button>
@@ -418,7 +423,10 @@ function ensureSysFontFaces() {
   style.textContent = st.sysFonts.map(f => `@font-face { font-family: "PS_${f.id}"; src: url("/sysfont?id=${encodeURIComponent(f.id)}"); font-display: swap; }`).join("\n");
   document.head.appendChild(style);
   const sel = $("psFont");
-  sel.replaceChildren(...st.sysFonts.map(f => Object.assign(document.createElement("option"), { value: f.id, textContent: f.name })));
+  sel.replaceChildren(
+    Object.assign(document.createElement("option"), { value: "__orig__", textContent: "الخط الأصلي للملف (بدون تغيير)" }),
+    ...st.sysFonts.map(f => Object.assign(document.createElement("option"), { value: f.id, textContent: f.name }))
+  );
 }
 
 function logItem(entry) {
@@ -552,15 +560,18 @@ function initGroupEditor(wids, text, lines, fs, leading, wgap, align, fontIdx, i
   }
   const f = st.fonts[fontIdx];
   const sysId = (f && f.sys_match) || (st.sysFonts[0] ? st.sysFonts[0].id : "");
-  st.grpBase = { x0, y0, x1, y1, fs, leading, wgap, align, sysId, isRtl, lines, text };
+  const nativeText = lines.map(l => l.text).join("\n");
+  st.grpBase = { x0, y0, x1, y1, fs, leading, wgap, align, sysId, isRtl, lines, text, nativeText };
 
   $("idle").hidden = true; $("editor").hidden = true; $("actions").hidden = true; $("spacing").hidden = true;
+  $("psFallbackBox").hidden = true;
   $("psPanel").hidden = false;
   $("psTitle").textContent = st.selMode === "line" ? "تحرير السطر (فوتوشوب)" : "تحرير الفقرة (فوتوشوب)";
-  $("psMeta").textContent = `${badgeText} · الخط الأصلي: ${f ? f.name : "-"} (${fs} pt)`;
-  $("psText").value = text;
+  $("psMeta").textContent = `${badgeText} · الخط: ${f ? f.name : "-"} (${fs} pt)`;
+  // Always keep the PDF's original font & untouched rendering when clicking!
+  $("psFont").value = "__orig__";
+  $("psText").value = nativeText;
   $("psText").dir = isRtl ? "rtl" : "ltr";
-  if (sysId) $("psFont").value = sysId;
   $("psColor").value = "#000000";
   $("psBg").value = "transparent";
   setPsNumeric("Size", fs);
@@ -631,15 +642,20 @@ function renderPsPreview() {
   layer.replaceChildren();
   if (!st.grpBase || $("psPanel").hidden) return;
   const g = st.grpBase;
+  const fid = $("psFont").value || "__orig__";
+  const isOrig = fid === "__orig__";
+  $("psReflowOnly").hidden = isOrig;
+  $("psColor").hidden = isOrig;
+
   const pxScale = $("sheet").clientWidth / (st.pageW || 595);
   const dx = parseFloat($("psDxNum").value || 0);
   const dy = parseFloat($("psDyNum").value || 0);
-  const dw = parseFloat($("psDwNum").value || 0);
-  const fs = parseFloat($("psSizeNum").value || g.fs);
+  const dw = isOrig ? 0 : parseFloat($("psDwNum").value || 0);
+  const fs = isOrig ? g.fs : parseFloat($("psSizeNum").value || g.fs);
   const lh = parseFloat($("psLeadingNum").value || g.leading);
   const wgap = parseFloat($("psWgapNum").value || g.wgap);
   const align = curPsAlign();
-  const liveOn = $("psLive").checked;
+  const liveOn = !isOrig && $("psLive").checked;
   const bx1 = (align === "right" || align === "justify") && g.isRtl ? (g.x1 + dx) : (g.x1 + dx + dw);
   const bx0 = (align === "right" || align === "justify") && g.isRtl ? (g.x0 + dx - dw) : (g.x0 + dx);
   const boxW = Math.max(20, bx1 - bx0);
@@ -665,17 +681,21 @@ function renderPsPreview() {
     width: (boxW * pxScale) + "px", minHeight: (boxH * pxScale) + "px",
   });
   const badge = Object.assign(document.createElement("span"), {
-    className: "ps-badge", textContent: `${Math.round(boxW)}×${Math.round(boxH)}pt · اسحب للتحريك`,
+    className: "ps-badge",
+    textContent: isOrig ? "الخط الأصلي محفوظ · اسحب للتحريك" : `${Math.round(boxW)}×${Math.round(boxH)}pt · اسحب للتحريك`,
   });
-  const hw = Object.assign(document.createElement("div"), { className: "ps-handle-w", title: "اسحب لتغيير عرض الصندوق" });
-  ov.append(badge, hw);
+  ov.append(badge);
+  let hw = null;
+  if (!isOrig) {
+    hw = Object.assign(document.createElement("div"), { className: "ps-handle-w", title: "اسحب لتغيير عرض الصندوق" });
+    ov.append(hw);
+  }
 
   if (liveOn) {
     const pre = document.createElement("div");
     pre.className = "ps-preview-text";
-    const fid = $("psFont").value;
     Object.assign(pre.style, {
-      fontFamily: fid ? `"PS_${fid}", Tahoma, sans-serif` : "Tahoma, sans-serif",
+      fontFamily: `"PS_${fid}", Tahoma, sans-serif`,
       fontSize: (fs * pxScale) + "px",
       lineHeight: (lh * pxScale) + "px",
       wordSpacing: ((wgap - fs * 0.25) * pxScale) + "px",
@@ -689,7 +709,6 @@ function renderPsPreview() {
     ov.append(pre);
   }
 
-  // Interactive Photoshop-style drag to move (dx/dy) & left-handle drag to resize width (dw)
   ov.onpointerdown = e => {
     if (e.target === hw) return;
     e.preventDefault();
@@ -703,23 +722,52 @@ function renderPsPreview() {
     const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   };
-  hw.onpointerdown = e => {
-    e.stopPropagation(); e.preventDefault();
-    const sx = e.clientX, startDw = dw;
-    const move = ev => {
-      const s = $("sheet").clientWidth / (st.pageW || 595);
-      const sign = ((align === "right" || align === "justify") && g.isRtl) ? -1 : 1;
-      setPsNumeric("Dw", Math.round(startDw + sign * (ev.clientX - sx) / s));
-      renderPsPreview();
+  if (hw) {
+    hw.onpointerdown = e => {
+      e.stopPropagation(); e.preventDefault();
+      const sx = e.clientX, startDw = dw;
+      const move = ev => {
+        const s = $("sheet").clientWidth / (st.pageW || 595);
+        const sign = ((align === "right" || align === "justify") && g.isRtl) ? -1 : 1;
+        setPsNumeric("Dw", Math.round(startDw + sign * (ev.clientX - sx) / s));
+        renderPsPreview();
+      };
+      const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+      window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
     };
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
-  };
+  }
   layer.append(ov);
 }
 
 async function applyParagraphEdit() {
   if (!st.grpBase || !st.grpWordIds.length) return;
+  const g = st.grpBase;
+  const fid = $("psFont").value || "__orig__";
+  $("psFallbackBox").hidden = true;
+  if (fid === "__orig__") {
+    try {
+      const r = await api("/edit_native_group", {
+        method: "POST",
+        body: JSON.stringify({
+          page: st.page,
+          word_ids: st.grpWordIds,
+          text: $("psText").value,
+          orig_text: g.nativeText,
+          dx: parseFloat($("psDxNum").value || 0),
+          dy: parseFloat($("psDyNum").value || 0),
+          leading_delta: parseFloat($("psLeadingNum").value || g.leading) - g.leading,
+          wgap_delta: parseFloat($("psWgapNum").value || g.wgap) - g.wgap,
+          align: curPsAlign(),
+        }),
+      });
+      await loadPage();
+      say(r.note || `انعدّلت الفقرة (${r.lines} أسطر) بنفس الخط الأصلي`, "ok");
+    } catch (e) {
+      if (e.code === "missing_glyphs") $("psFallbackBox").hidden = false;
+      say(e.message);
+    }
+    return;
+  }
   try {
     const r = await api("/edit_paragraph", {
       method: "POST",
@@ -727,7 +775,7 @@ async function applyParagraphEdit() {
         page: st.page,
         word_ids: st.grpWordIds,
         text: $("psText").value,
-        font_id: $("psFont").value,
+        font_id: fid,
         font_size: parseFloat($("psSizeNum").value),
         line_height: parseFloat($("psLeadingNum").value),
         word_spacing: parseFloat($("psWgapNum").value),
@@ -1001,17 +1049,37 @@ document.querySelectorAll("[data-selmode]").forEach(btn => btn.onclick = () => s
   $("ps" + k).oninput = e => { $("ps" + k + "Num").value = e.target.value; renderPsPreview(); };
   $("ps" + k + "Num").oninput = e => { $("ps" + k).value = e.target.value; renderPsPreview(); };
 });
-["psText", "psFont", "psColor", "psLive", "psBg"].forEach(id => {
+["psText", "psColor", "psLive", "psBg"].forEach(id => {
   $(id).oninput = renderPsPreview;
   $(id).onchange = renderPsPreview;
 });
+$("psFont").onchange = () => {
+  const v = $("psFont").value;
+  if (st.grpBase) {
+    if (v !== "__orig__" && $("psText").value === st.grpBase.nativeText && st.selMode === "para") {
+      $("psText").value = st.grpBase.text;
+    } else if (v === "__orig__" && $("psText").value === st.grpBase.text) {
+      $("psText").value = st.grpBase.nativeText;
+    }
+  }
+  renderPsPreview();
+};
+$("psFallbackBtn").onclick = () => {
+  if (!st.grpBase) return;
+  if (st.grpBase.sysId) $("psFont").value = st.grpBase.sysId;
+  $("psFallbackBox").hidden = true;
+  if ($("psText").value === st.grpBase.nativeText) $("psText").value = st.grpBase.text;
+  renderPsPreview();
+};
 document.querySelectorAll("#psAlign button").forEach(b => b.onclick = () => { setPsAlign(b.dataset.align); renderPsPreview(); });
 $("psAppendNextBtn").onclick = appendNextInColumn;
 $("psClearGrpBtn").onclick = () => { clearGroup(); select(null); };
 $("psResetBtn").onclick = () => {
   if (!st.grpBase) return;
   const g = st.grpBase;
-  $("psText").value = g.text; if (g.sysId) $("psFont").value = g.sysId;
+  $("psFont").value = "__orig__";
+  $("psText").value = g.nativeText;
+  $("psFallbackBox").hidden = true;
   setPsNumeric("Size", g.fs); setPsNumeric("Leading", g.leading); setPsNumeric("Wgap", g.wgap);
   setPsNumeric("Dw", 0); setPsNumeric("Dx", 0); setPsNumeric("Dy", 0);
   setPsAlign(g.align); renderPsPreview();
