@@ -1418,32 +1418,37 @@ class Editor:
         new_pts = units(primary_op, new_items) * _op_scale_pts(primary_op)
         delta_pts = new_pts - old_pts
 
-        # Replace primary segment with new_items; clear secondary segments while pinning any right-side ink.
+        # Replace primary segment with new_items; clear secondary segments cleanly.
         plo_final = seg_ranges[id(primary_op)][1]
         for seg_id, (seg_op, slo, shi) in seg_ranges.items():
             sitems = op_items_map[seg_id]
             if seg_op is primary_op:
                 sitems[slo:shi + 1] = new_items
-            else:
+            elif mode == "keep":
                 has_right_ink = any(it[0] == "g" and not is_space(seg_op, it) for it in sitems[shi + 1:])
                 scale = _op_scale_pts(seg_op)
                 repl = [["k", -seg_pts_map[seg_id] / scale]] if (has_right_ink and scale > 0 and abs(seg_pts_map[seg_id]) > 0.01) else []
                 sitems[slo:shi + 1] = repl
+            else:
+                sitems[slo:shi + 1] = []
 
         note = ""
         is_rtl = bool(ARABIC.search(w.text) or primary_op.is_rtl)
-        if abs(delta_pts) > 0.01:
+        if abs(delta_pts) > 0.01 or mode == "spread":
             if mode == "spread":
-                leftover_pts, spread_note = self._spread_line_gaps(line_ops, op_items_map, delta_pts, primary_op)
-                note = spread_note
-                if abs(leftover_pts) > 0.01:
-                    self._apply_edge_shift(line_ops, op_items_map, primary_op, plo_final, leftover_pts, pull_rtl=w.op.is_rtl)
+                _, note = self._spread_line_gaps(line_ops, op_items_map, delta_pts, primary_op)
+                self._align_line_ops(line_ops, op_items_map, is_rtl=is_rtl)
             elif mode == "close":
-                self._apply_close_shift(line_ops, op_items_map, primary_op, plo_final, delta_pts, is_rtl=is_rtl, leftmost_op=segs_lr[0][0], rightmost_op=segs_lr[-1][0])
+                self._align_line_ops(line_ops, op_items_map, is_rtl=is_rtl)
             else:  # "keep"
                 scale = _op_scale_pts(primary_op)
                 if scale > 0:
-                    op_items_map[id(primary_op)].insert(plo_final, ["k", delta_pts / scale])
+                    # Compensate primary_op's gap for any unpinned secondary segments in keep mode.
+                    keep_delta = delta_pts if len(seg_ranges) == 1 else (
+                        units(primary_op, new_items) * _op_scale_pts(primary_op) - seg_pts_map[id(primary_op)]
+                    )
+                    if abs(keep_delta) > 0.01:
+                        op_items_map[id(primary_op)].insert(plo_final, ["k", keep_delta / scale])
 
         # Commit modified ops cleanly in reverse source-offset order so stream slices stay exact!
         changes_by_src = defaultdict(list)
@@ -1482,44 +1487,25 @@ class Editor:
         self._recompute_touched()
         return note
 
-    def _apply_close_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, is_rtl, leftmost_op=None, rightmost_op=None):
-        """Pull text on `line_ops` without leaving a gap hole: flush-right for RTL, flush-left for LTR."""
-        if not is_rtl:
-            # LTR: suffix inside `primary_op` pulls left automatically; shift any trailing positioned ops in `line_ops`.
-            r_op = rightmost_op or primary_op
-            r_idx = next((i for i, op in enumerate(line_ops) if op is r_op), len(line_ops) - 1)
-            for op in line_ops[r_idx + 1:]:
-                if getattr(op, "owns_pos", True):
-                    scale = _op_scale_pts(op)
-                    if scale > 0:
-                        op_items_map[id(op)].insert(0, ["k", -delta_pts / scale])
+    def _align_line_ops(self, line_ops, op_items_map, is_rtl):
+        """Maintain flush-right (RTL) or flush-left (LTR) line geometry across all positioned ops on the baseline."""
+        if not line_ops:
             return
-        # RTL: keep right margin fixed and shift all text left of the edited word rightward by `delta_pts`.
-        l_op = leftmost_op or primary_op
-        l_idx = next((i for i, op in enumerate(line_ops) if op is l_op), 0)
-        p_items = op_items_map[id(primary_op)]
-        has_left_ink = any(it[0] == "g" and not is_space(primary_op, it) for it in p_items[:plo])
-        if has_left_ink:
-            scale = _op_scale_pts(primary_op)
-            if scale > 0:
-                p_items.insert(0, ["k", delta_pts / scale])
-        for op in line_ops[:l_idx]:
-            if getattr(op, "owns_pos", True):
-                scale = _op_scale_pts(op)
-                if scale > 0:
-                    op_items_map[id(op)].insert(0, ["k", delta_pts / scale])
-
-    def _apply_edge_shift(self, line_ops, op_items_map, primary_op, plo, delta_pts, pull_rtl):
-        """Apply remaining offset cleanly at line edge (RTL) or word boundary."""
-        if pull_rtl:
-            first_op = line_ops[0] if line_ops else primary_op
-            scale = _op_scale_pts(first_op)
-            if scale > 0:
-                op_items_map[id(first_op)].insert(0, ["k", delta_pts / scale])
-        else:
-            scale = _op_scale_pts(primary_op)
-            if scale > 0:
-                op_items_map[id(primary_op)].insert(plo, ["k", delta_pts / scale])
+        d_widths = [
+            (units(op, op_items_map[id(op)]) - units(op, op.items)) * _op_scale_pts(op)
+            for op in line_ops
+        ]
+        n = len(line_ops)
+        for k, op in enumerate(line_ops):
+            if not getattr(op, "owns_pos", True):
+                continue
+            scale = _op_scale_pts(op)
+            if scale <= 0:
+                continue
+            # Negative TJ kern moves RIGHT (+X); positive moves LEFT (-X).
+            kern_pts = sum(d_widths[k:]) if is_rtl else -sum(d_widths[:k])
+            if abs(kern_pts) > 0.01:
+                op_items_map[id(op)].insert(0, ["k", kern_pts / scale])
 
     def replace_with_fallback(self, pno, wid, new_text):
         """Cover `wid`'s exact rect and redraw using a system Arabic font when subset lacks glyphs."""

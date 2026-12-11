@@ -434,6 +434,17 @@ class EngineTests(unittest.TestCase):
         self.assertLess(r_right.x0 - r_merged.x1, 8.0)
         self.assertEqual(ed.problems(), [])
 
+        # Also verify spread mode on the exact same multi-Tm boundary without overlap or split words!
+        ed.undo()
+        ed.edit(0, 2, None, mode="spread")
+        ws_sp = sorted(ed.words(0), key=lambda w: w.rect.x0)
+        self.assertEqual(len(ws_sp), 3)
+        self.assertIn("يوهد", [w.text for w in ws_sp])
+        for a, b in zip(ws_sp, ws_sp[1:]):
+            self.assertLessEqual(a.rect.x1, b.rect.x0 + 0.5)
+        self.assertAlmostEqual(right_before, max(w.rect.x1 for w in ws_sp), delta=0.5)
+        self.assertEqual(ed.problems(), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
